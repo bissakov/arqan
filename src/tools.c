@@ -2046,6 +2046,7 @@ typedef struct {
     Buf body;
     size_t added, removed;
     size_t hunk_n;
+    size_t prev_end;
     b8 create;
     b8 unlink_it;
 } PatchFile;
@@ -2431,6 +2432,203 @@ static size_t patch_loose_match(Str body, Str oldt, size_t start, size_t *at,
     return count;
 }
 
+static b8 patch_ws(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f'
+           || c == '\v';
+}
+
+static b8 patch_word_char(char c) {
+    unsigned char u = (unsigned char)c;
+    return isalnum(u) || c == '_' || u >= 0x80;
+}
+
+typedef struct {
+    size_t end;
+    size_t lines;
+    size_t indent;
+} PatchGap;
+
+static PatchGap patch_gap(Str s, size_t at, size_t max_lines) {
+    PatchGap g = {at, 0, at};
+    while (g.end < s.n && patch_ws(s.p[g.end]) && g.lines <= max_lines)
+        if (s.p[g.end++] == '\n') g.lines++, g.indent = g.end;
+    return g;
+}
+
+static b8 patch_same_indent(Str a, PatchGap ga, Str b, PatchGap gb) {
+    size_t n = ga.end - ga.indent;
+    return n == gb.end - gb.indent
+           && !memcmp(a.p + ga.indent, b.p + gb.indent, n);
+}
+
+static size_t patch_blank_rest(Str body, size_t at) {
+    while (at < body.n && body.p[at] != '\n' && patch_ws(body.p[at])) at++;
+    return at < body.n && body.p[at] == '\n' ? at + 1 : SIZE_MAX;
+}
+
+typedef struct {
+    Str old;
+    size_t *old_end;
+    b8 *is_context;
+    Str *added_before;
+    size_t n;
+} PatchSegments;
+
+static void patch_segment_end(PatchSegments *r, size_t old_n, Str hunk,
+                              size_t at) {
+    r->old_end[r->n++] = old_n;
+    r->added_before[r->n] = (Str){hunk.p + at, 0};
+}
+
+static b8 patch_segments(Arena *a, Str hunk, PatchSegments *r) {
+    size_t lines = 1;
+    for (size_t i = 0; i < hunk.n; i++) lines += hunk.p[i] == '\n';
+    *r = (PatchSegments){0};
+    r->old_end = arena_new(a, size_t, lines);
+    r->is_context = arena_new(a, b8, lines);
+    r->added_before = arena_new(a, Str, lines + 1);
+    if (!r->old_end || !r->is_context || !r->added_before) return false;
+    Buf old;
+    buf_init(&old, a, hunk.n + 1);
+    r->added_before[0] = (Str){hunk.p, 0};
+    b8 open = false;
+    size_t off = 0;
+    Str line;
+    for (;;) {
+        size_t at = off;
+        if (!str_line(hunk, &off, &line)) break;
+        char c = line.n ? line.p[0] : ' ';
+        if (c == '\\') return false;
+        if (c == '+') {
+            if (open) patch_segment_end(r, old.n, hunk, at), open = false;
+            Str *added = &r->added_before[r->n];
+            added->n = off - (size_t)(added->p - hunk.p);
+            continue;
+        }
+        b8 context = c == ' ';
+        if (open && r->is_context[r->n] != context)
+            patch_segment_end(r, old.n, hunk, at);
+        r->is_context[r->n] = context;
+        open = true;
+        buf_puts(&old, line.n ? str_drop(line, 1) : line);
+        buf_putc(&old, '\n');
+    }
+    if (open) patch_segment_end(r, old.n, hunk, hunk.n);
+    if (!buf_ok(&old)) return false;
+    r->old = buf_finish(&old);
+    return r->n > 0;
+}
+
+/* INVARIANT: a reflowed match may differ from the file only in where lines
+ * break. Blank lines, the indent where both break, and a space between two
+ * word characters must agree. */
+static size_t patch_reflow_segment(Str old, size_t os, size_t oe, Str body,
+                                   size_t j, b8 *wrapped) {
+    Str seg = {old.p, oe};
+    PatchGap gh = patch_gap(seg, os, SIZE_MAX);
+    if (gh.end == oe) {
+        for (size_t k = 0; k < gh.lines && j != SIZE_MAX; k++)
+            j = patch_blank_rest(body, j);
+        return j;
+    }
+    PatchGap gf = patch_gap(body, j, gh.lines);
+    if (gf.lines != gh.lines || !patch_same_indent(old, gh, body, gf))
+        return SIZE_MAX;
+    size_t i = gh.end;
+    j = gf.end;
+    for (;;) {
+        if (j >= body.n || old.p[i] != body.p[j]) return SIZE_MAX;
+        char prev = old.p[i++];
+        j++;
+        gh = patch_gap(seg, i, SIZE_MAX);
+        if (gh.end == oe) break;
+        gf = patch_gap(body, j, gh.lines ? gh.lines : 1);
+        if (gf.end == body.n) return SIZE_MAX;
+        if ((gh.end > i) != (gf.end > j) && patch_word_char(prev)
+            && patch_word_char(old.p[gh.end]))
+            return SIZE_MAX;
+        b8 split_h = gh.lines > 0, split_f = gf.lines > 0;
+        if ((split_h ? gh.lines - 1 : 0) != (split_f ? gf.lines - 1 : 0))
+            return SIZE_MAX;
+        if (split_h && split_f && !patch_same_indent(old, gh, body, gf))
+            return SIZE_MAX;
+        if (split_h != split_f) *wrapped = true;
+        i = gh.end, j = gf.end;
+    }
+    j = patch_blank_rest(body, j);
+    for (size_t k = 1; k < gh.lines && j != SIZE_MAX; k++)
+        j = patch_blank_rest(body, j);
+    return j;
+}
+
+static void patch_put_plus(Buf *out, Str lines) {
+    size_t off = 0;
+    Str line;
+    while (str_line(lines, &off, &line)) {
+        buf_puts(out, str_drop(line, 1));
+        buf_putc(out, '\n');
+    }
+}
+
+static size_t patch_reflow_at(const PatchSegments *r, Str body, size_t at,
+                              Buf *out) {
+    size_t j = at, os = 0;
+    b8 wrapped = false;
+    for (size_t s = 0; s < r->n; s++) {
+        if (out) patch_put_plus(out, r->added_before[s]);
+        size_t from = j;
+        j = patch_reflow_segment(r->old, os, r->old_end[s], body, j, &wrapped);
+        if (j == SIZE_MAX) return SIZE_MAX;
+        if (out && r->is_context[s]) buf_put(out, body.p + from, j - from);
+        os = r->old_end[s];
+    }
+    if (out) patch_put_plus(out, r->added_before[r->n]);
+    return wrapped ? j - at : SIZE_MAX;
+}
+
+static size_t patch_reflow_match(const PatchSegments *r, Str body, size_t start,
+                                 size_t *at, size_t *span) {
+    size_t count = 0, off = start;
+    Str line;
+    do {
+        size_t n = patch_reflow_at(r, body, off, NULL);
+        if (n == SIZE_MAX) continue;
+        if (!count) *at = off, *span = n;
+        count++;
+    } while (count < 2 && str_line(body, &off, &line));
+    return count;
+}
+
+static b8 patch_reflow(Patch *p, Str body, Str hunk, size_t start, size_t after,
+                       size_t *at, Str *oldt, Str *newt) {
+    while (hunk.n >= 2 && hunk.p[hunk.n - 1] == '\n'
+           && hunk.p[hunk.n - 2] == '\n')
+        hunk.n--;
+    PatchSegments r;
+    if (!patch_segments(p->scratch, hunk, &r)) return true;
+    size_t found = SIZE_MAX, span = 0;
+    size_t n = patch_reflow_match(&r, body, start, &found, &span);
+    if (n > 1 && after != SIZE_MAX)
+        n = patch_reflow_match(&r, body, after, &found, &span);
+    if (n != 1) return true;
+    Buf kept;
+    buf_init(&kept, p->scratch, span + hunk.n);
+    patch_reflow_at(&r, body, found, &kept);
+    if (!buf_ok(&kept)) return false;
+    *at = found;
+    *oldt = (Str){body.p + found, span};
+    *newt = buf_finish(&kept);
+    return true;
+}
+
+static size_t patch_after(const PatchFile *f, Str body, size_t start) {
+    size_t after = f->prev_end;
+    if (after == SIZE_MAX || after <= start || after > body.n
+        || (after && body.p[after - 1] != '\n'))
+        return SIZE_MAX;
+    return after;
+}
+
 static b8 patch_hunk(Patch *p, PatchFile *f, Str header, Str text,
                      size_t *off) {
     if (++p->hunks > AGENT_MAX_PATCH_HUNKS)
@@ -2498,6 +2696,7 @@ static b8 patch_hunk(Patch *p, PatchFile *f, Str header, Str text,
     Str body = patch_body(f);
     size_t start;
     if (!patch_anchor(p, f, header, &start)) return true;
+    size_t after = patch_after(f, body, start);
     count = patch_matches(body, oldt, start, hits, sizeof hits / sizeof *hits);
     if (!count && blank_tail && oldt.n > blank_tail) {
         oldt.n -= blank_tail;
@@ -2506,6 +2705,10 @@ static b8 patch_hunk(Patch *p, PatchFile *f, Str header, Str text,
             patch_matches(body, oldt, start, hits, sizeof hits / sizeof *hits);
     }
     size_t at = count == 1 ? hits[0] : (size_t)-1;
+    if (count > 1 && after != SIZE_MAX) {
+        size_t one;
+        if (patch_matches(body, oldt, after, &one, 1) == 1) at = one;
+    }
 
     if (at == (size_t)-1 && !count && oldt.p[oldt.n - 1] == '\n'
         && (!body.n || body.p[body.n - 1] != '\n')) {
@@ -2520,9 +2723,12 @@ static b8 patch_hunk(Patch *p, PatchFile *f, Str header, Str text,
         }
     }
     size_t loose_span = 0;
-    if (at == (size_t)-1 && !count && oldt.p[oldt.n - 1] == '\n'
-        && patch_loose_match(body, oldt, start, &at, &loose_span) != 1)
-        at = (size_t)-1;
+    if (at == (size_t)-1 && !count && oldt.p[oldt.n - 1] == '\n') {
+        size_t n = patch_loose_match(body, oldt, start, &at, &loose_span);
+        if (n > 1 && after != SIZE_MAX)
+            n = patch_loose_match(body, oldt, after, &at, &loose_span);
+        if (n != 1) at = (size_t)-1, loose_span = 0;
+    }
     if (at != (size_t)-1 && loose_span) {
         Str region = {body.p + at, loose_span};
         Buf kept;
@@ -2532,6 +2738,11 @@ static b8 patch_hunk(Patch *p, PatchFile *f, Str header, Str text,
             return patch_fail(p, "%s: patch does not fit in memory", f->path);
         oldt = region;
         newt = buf_finish(&kept);
+    }
+    if (at == (size_t)-1 && !count) {
+        Str hunk_text = {text.p + hunk_off, end - hunk_off};
+        if (!patch_reflow(p, body, hunk_text, start, after, &at, &oldt, &newt))
+            return patch_fail(p, "%s: patch does not fit in memory", f->path);
     }
     if (at == (size_t)-1) {
         if (count > 1) {
@@ -2577,6 +2788,7 @@ static b8 patch_hunk(Patch *p, PatchFile *f, Str header, Str text,
             p->hunk_at[i] = SIZE_MAX;
     }
     p->hunk_at[hunk] = at;
+    f->prev_end = at + newt.n;
     return true;
 }
 
@@ -2690,6 +2902,7 @@ static b8 patch_parse(Patch *p, Str text) {
             f = patch_open(p, patch_path(p, str_drop(line, 4)),
                            patch_path(p, str_drop(next, 4)));
             if (!f) return false;
+            f->prev_end = SIZE_MAX;
         } else if (str_starts(line, STR("@@"))) {
             if (!f)
                 return patch_no_header(p, "a hunk before any --- / +++ header");

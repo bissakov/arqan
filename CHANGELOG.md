@@ -107,6 +107,13 @@
 - When a hunk's text is in more than one place, the `patch` error shows the
   lines around each match instead of only the first, so the hunk can be
   widened without reading the file again.
+- When a `patch` hunk's text is in more than one place, the hunk applies if
+  only one of those places comes after the file's hunk before it, as with
+  `git apply`.
+- `patch` applies a hunk whose lines differ from the file only in where they
+  break, as after a formatter joins or wraps lines, when that text is in one
+  place only. Blank lines and indentation must still match, and unchanged
+  lines keep the file's text.
 - `/rewind` trims the saved session in place. It used to copy the kept turns
   into a new file and keep the old one, so every rewind left a near-full
   copy behind. The turns rewound past can no longer be resumed. A rewind to
