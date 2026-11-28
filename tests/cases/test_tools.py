@@ -1097,6 +1097,72 @@ def test_patch_ambiguous_context_shows_the_lines_around_each_match(ctx):
     assert path.read_text() == original
 
 
+def test_patch_later_hunk_takes_the_one_match_after_the_hunk_before_it(ctx):
+    path = ctx.write_file("edit.txt", "head\nrepeat\nmid\nrepeat\ntail\n")
+    diff = (
+        "--- edit.txt\n+++ edit.txt\n"
+        "@@\n-mid\n+MID\n"
+        "@@\n-repeat\n+changed\n"
+    )
+    ctx.scenario(patch_call(diff, final_text="done"))
+    s = ctx.spawn()
+    s.submit("apply it")
+    s.wait_turn_done()
+
+    result = ctx.mock.tool_results()[-1]
+    assert result.startswith("edit.txt +2 -2"), result
+    assert path.read_text() == "head\nrepeat\nMID\nchanged\ntail\n"
+
+
+def test_patch_later_hunk_skips_text_the_hunk_before_it_wrote(ctx):
+    path = ctx.write_file("edit.txt", "start\nrepeat\n")
+    diff = (
+        "--- edit.txt\n+++ edit.txt\n"
+        "@@\n-start\n+repeat\n+start\n"
+        "@@\n-repeat\n+changed\n"
+    )
+    ctx.scenario(patch_call(diff, final_text="done"))
+    s = ctx.spawn()
+    s.submit("apply it")
+    s.wait_turn_done()
+
+    assert path.read_text() == "repeat\nstart\nchanged\n"
+
+
+def test_patch_later_hunk_with_two_matches_after_the_hunk_before_it_is_refused(ctx):
+    original = "repeat\nmid\nrepeat\nrepeat\n"
+    path = ctx.write_file("edit.txt", original)
+    diff = (
+        "--- edit.txt\n+++ edit.txt\n"
+        "@@\n-mid\n+MID\n"
+        "@@\n-repeat\n+changed\n"
+    )
+    ctx.scenario(patch_call(diff, final_text="done"))
+    s = ctx.spawn()
+    s.submit("apply it")
+    s.wait_turn_done()
+
+    result = ctx.mock.tool_results()[-1]
+    assert "hunk 2: its context matches 3 places (lines 1, 3, 4)" in result, result
+    assert path.read_text() == original
+
+
+def test_patch_repeated_file_header_restarts_hunk_order(ctx):
+    original = "repeat\nmid\nrepeat\n"
+    path = ctx.write_file("edit.txt", original)
+    diff = (
+        "--- edit.txt\n+++ edit.txt\n@@\n-mid\n+MID\n"
+        "--- edit.txt\n+++ edit.txt\n@@\n-repeat\n+changed\n"
+    )
+    ctx.scenario(patch_call(diff, final_text="done"))
+    s = ctx.spawn()
+    s.submit("apply it")
+    s.wait_turn_done()
+
+    assert "matches 2 places" in ctx.mock.tool_results()[-1], ctx.mock.tool_results()
+    assert path.read_text() == original
+
+
 def test_patch_anchor_locates_a_repeated_block(ctx):
     original = "first\nold\nlast\nsecond\nold\nlast\n"
     path = ctx.write_file("edit.txt", original)
@@ -1273,6 +1339,108 @@ def test_patch_spacing_inside_lines_does_not_join_words(ctx):
     s.wait_turn_done()
 
     assert "context not found" in ctx.mock.tool_results()[-1]
+    assert path.read_text() == original
+
+
+def test_patch_joined_hunk_matches_lines_a_formatter_wrapped(ctx):
+    original = (
+        "fn f() {\n    if a\n        && b\n        && c\n    {\n"
+        "        go();\n    }\n}\n"
+    )
+    path = ctx.write_file("edit.rs", original)
+    diff = (
+        "--- edit.rs\n+++ edit.rs\n@@\n"
+        " fn f() {\n-    if a && b && c\n+    if a && b\n     {\n"
+    )
+    ctx.scenario(patch_call(diff, final_text="done"))
+    s = ctx.spawn()
+    s.submit("edit it")
+    s.wait_turn_done()
+
+    result = ctx.mock.tool_results()[-1]
+    assert result.startswith("edit.rs +1 -1 at line 1"), result
+    assert path.read_text() == (
+        "fn f() {\n    if a && b\n    {\n        go();\n    }\n}\n"
+    )
+
+
+def test_patch_wrapped_hunk_matches_a_joined_line_and_keeps_the_file_text(ctx):
+    path = ctx.write_file("edit.rs", "x = f(\n    a, b,\n)\ny = 1\n")
+    diff = (
+        "--- edit.rs\n+++ edit.rs\n@@\n"
+        " x = f(\n     a,\n     b,\n )\n-y = 1\n+y = 2\n"
+    )
+    ctx.scenario(patch_call(diff, final_text="done"))
+    s = ctx.spawn()
+    s.submit("edit it")
+    s.wait_turn_done()
+
+    assert path.read_text() == "x = f(\n    a, b,\n)\ny = 2\n"
+
+
+def test_patch_joined_hunk_matches_a_wrapped_method_chain(ctx):
+    path = ctx.write_file("edit.rs", "let v = self\n    .s\n    .m;\nrest\n")
+    diff = "--- edit.rs\n+++ edit.rs\n@@\n-let v = self.s.m;\n+let v = 1;\n rest\n"
+    ctx.scenario(patch_call(diff, final_text="done"))
+    s = ctx.spawn()
+    s.submit("edit it")
+    s.wait_turn_done()
+
+    assert path.read_text() == "let v = 1;\nrest\n"
+
+
+def test_patch_wrapped_match_does_not_join_words(ctx):
+    original = "int\nx;\n"
+    path = ctx.write_file("edit.c", original)
+    diff = "--- edit.c\n+++ edit.c\n@@\n-intx;\n+int y;\n"
+    ctx.scenario(patch_call(diff, final_text="done"))
+    s = ctx.spawn()
+    s.submit("edit it")
+    s.wait_turn_done()
+
+    assert "context not found" in ctx.mock.tool_results()[-1]
+    assert path.read_text() == original
+
+
+def test_patch_wrapped_match_needs_the_same_blank_lines(ctx):
+    original = "a\n\nb\n"
+    path = ctx.write_file("edit.txt", original)
+    diff = "--- edit.txt\n+++ edit.txt\n@@\n-a b\n+c\n"
+    ctx.scenario(patch_call(diff, final_text="done"))
+    s = ctx.spawn()
+    s.submit("edit it")
+    s.wait_turn_done()
+
+    assert "context not found" in ctx.mock.tool_results()[-1]
+    assert path.read_text() == original
+
+
+def test_patch_wrapped_match_needs_the_same_indent_where_both_break(ctx):
+    original = "def f():\n    return g(a,\n             b)\n"
+    path = ctx.write_file("edit.py", original)
+    diff = (
+        "--- edit.py\n+++ edit.py\n@@\n"
+        " def f():\n-  return g(a, b)\n+  return 0\n"
+    )
+    ctx.scenario(patch_call(diff, final_text="done"))
+    s = ctx.spawn()
+    s.submit("edit it")
+    s.wait_turn_done()
+
+    assert "context not found" in ctx.mock.tool_results()[-1]
+    assert path.read_text() == original
+
+
+def test_patch_wrapped_match_needs_a_unique_match(ctx):
+    original = "f(a,\n  b)\nmid\nf(a,\n  b)\n"
+    path = ctx.write_file("edit.txt", original)
+    diff = "--- edit.txt\n+++ edit.txt\n@@\n-f(a, b)\n+g()\n"
+    ctx.scenario(patch_call(diff, final_text="done"))
+    s = ctx.spawn()
+    s.submit("edit it")
+    s.wait_turn_done()
+
+    assert ctx.mock.tool_results()[-1].startswith("ERROR:"), ctx.mock.tool_results()
     assert path.read_text() == original
 
 
