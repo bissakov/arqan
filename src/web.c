@@ -71,6 +71,14 @@ static b8 search_wait_until(f64 until) {
 static void search_attempts_add(char *dst, size_t cap, size_t *n,
                                 const char *sep, const char *msg) {
     if (*n + 1 >= cap) return;
+    size_t msg_n = strlen(msg), sep_n = strlen(sep);
+    for (const char *at = dst; *n && (at = strstr(at, msg)); at++) {
+        b8 starts =
+            at == dst
+            || ((size_t)(at - dst) >= sep_n && !memcmp(at - sep_n, sep, sep_n));
+        b8 ends = !at[msg_n] || !strncmp(at + msg_n, sep, sep_n);
+        if (starts && ends) return;
+    }
     int w = snprintf(dst + *n, cap - *n, "%s%s", *n ? sep : "", msg);
     if (w < 0) return;
     *n = (size_t)w >= cap - *n ? cap - 1 : *n + (size_t)w;
@@ -1528,16 +1536,13 @@ static void search_pause_text(f64 seconds, char *buf, size_t cap) {
         snprintf(buf, cap, "%lld minutes", (long long)minutes);
 }
 
-static b8 search_admit(SearchEngine e, const char *label, char *err,
-                       size_t err_cap) {
+static b8 search_admit(SearchEngine e, char *err, size_t err_cap) {
     f64 now = agent_now_seconds();
     if (g_search.paused[e] > now) {
         char left[32];
         search_pause_text(g_search.paused[e] - now, left, sizeof left);
         snprintf(err, err_cap,
-                 "the %s search endpoint is paused for another %s "
-                 "after a challenge or refusal",
-                 label, left);
+                 "paused for another %s after a challenge or refusal", left);
         return false;
     }
     if (g_search.started[e] > 0) {
@@ -1705,8 +1710,7 @@ static SearchOutcome search_json(Str raw, const SearchEngineSpec *spec,
                                  size_t err_cap) {
     JVal *root = json_parse(scratch, raw);
     if (!root) {
-        snprintf(err, err_cap, "the %s search response was not JSON",
-                 spec->label);
+        snprintf(err, err_cap, "response was not JSON");
         return SEARCH_UNKNOWN;
     }
     const JVal *holder = root;
@@ -1714,10 +1718,7 @@ static SearchOutcome search_json(Str raw, const SearchEngineSpec *spec,
     const JVal *arr =
         holder ? json_get(holder, str_c(spec->shape.array)) : NULL;
     if (!arr || arr->type != J_ARR) {
-        snprintf(err, err_cap,
-                 "the %s search response carried no results "
-                 "array; the service may have changed",
-                 spec->label);
+        snprintf(err, err_cap, "response carried no results array");
         return SEARCH_UNKNOWN;
     }
     for (size_t i = 0; i < arr->u.arr.n && found->n < 10; i++) {
@@ -1748,7 +1749,7 @@ static SearchOutcome search_backend_run(SearchEngine engine, size_t slot,
     Str request_url;
     if (!search_url(spec, slot, query, scratch, &request_url, err, err_cap))
         return SEARCH_ERROR;
-    if (!search_admit(engine, spec->label, err, err_cap)) return SEARCH_BLOCKED;
+    if (!search_admit(engine, err, err_cap)) return SEARCH_BLOCKED;
     Buf source;
     buf_init(&source, scratch, 65536);
     HttpUrlReq req;
@@ -1758,20 +1759,17 @@ static SearchOutcome search_backend_run(SearchEngine engine, size_t slot,
         char pause[32];
         search_pause_text(search_pause(engine), pause, sizeof pause);
         snprintf(err, err_cap,
-                 "the %s search endpoint refused the request with HTTP %lld "
-                 "and is paused for %s",
-                 spec->label, (long long)req.status, pause);
+                 "refused the request with HTTP %lld and is paused for %s",
+                 (long long)req.status, pause);
         return SEARCH_BLOCKED;
     }
     if (rc != 0) {
         if (rc < 0)
-            snprintf(err, err_cap, "the %s search endpoint returned HTTP %lld",
-                     spec->label, (long long)-rc);
+            snprintf(err, err_cap, "returned HTTP %lld", (long long)-rc);
         else {
             char why[128];
             web_failure_text(&req, why, sizeof why);
-            snprintf(err, err_cap, "the %s search request failed: %s",
-                     spec->label, why);
+            snprintf(err, err_cap, "request failed: %s", why);
         }
         return SEARCH_UNKNOWN;
     }
@@ -1794,10 +1792,8 @@ static SearchOutcome search_backend_run(SearchEngine engine, size_t slot,
     if (found->challenge || contains_ci(raw, "verify you are human")) {
         char pause[32];
         search_pause_text(search_pause(engine), pause, sizeof pause);
-        snprintf(err, err_cap,
-                 "the %s search endpoint returned a challenge page "
-                 "and is paused for %s",
-                 spec->label, pause);
+        snprintf(err, err_cap, "returned a challenge page and is paused for %s",
+                 pause);
         return SEARCH_BLOCKED;
     }
     if (found->oom) {
@@ -1805,10 +1801,7 @@ static SearchOutcome search_backend_run(SearchEngine engine, size_t slot,
         return SEARCH_ERROR;
     }
     if (!found->layout_links && !found->explicit_empty) {
-        snprintf(err, err_cap,
-                 "the %s search result layout was not recognized; the service "
-                 "may have changed",
-                 spec->label);
+        snprintf(err, err_cap, "result layout was not recognized");
         return SEARCH_UNKNOWN;
     }
     return SEARCH_OK;
@@ -1967,8 +1960,7 @@ b8 internet_search_run(Str args, Arena *scratch, Buf *out, char *err,
     SearchCtx found = {.scratch = scratch, .current = SIZE_MAX};
     char attempts[768] = {0};
     size_t attempts_n = 0;
-    char empty_engines[128] = {0};
-    size_t empty_engines_n = 0;
+    b8 empty_answer = false;
     b8 blocked = false;
     b8 answered = false;
     for (size_t i = 0; i < g_search.chain_n && !answered; i++) {
@@ -1984,20 +1976,16 @@ b8 internet_search_run(Str args, Arena *scratch, Buf *out, char *err,
         }
         g_search.strikes[g_search.chain[i]] = 0;
         if (!attempt.n) {
-            search_attempts_add(empty_engines, sizeof empty_engines,
-                                &empty_engines_n, ", ",
-                                k_engine[g_search.chain[i]].label);
+            empty_answer = true;
             continue;
         }
         found = attempt;
         answered = true;
     }
-    if (!answered && empty_engines_n) {
-        buf_puts(out, STR("Search results: 0\nNo match from "));
-        buf_puts(out, str_c(empty_engines));
-        buf_puts(out, STR(".\n"));
+    if (!answered && empty_answer) {
+        buf_puts(out, STR("Search results: 0\n"));
         if (attempts_n) {
-            buf_puts(out, STR("Failed: "));
+            buf_puts(out, STR("Some web searches failed: "));
             buf_puts(out, str_c(attempts));
             buf_puts(out, STR(".\n"));
         }
@@ -2008,14 +1996,12 @@ b8 internet_search_run(Str args, Arena *scratch, Buf *out, char *err,
     }
     if (!answered) {
         if (!attempts_n)
-            search_attempts_add(attempts, sizeof attempts, &attempts_n, "; ",
-                                "web search is not available in this session");
-        if (blocked) {
-            snprintf(err, err_cap, "%s; do not retry a paused endpoint",
-                     attempts);
-        } else {
-            snprintf(err, err_cap, "%s", attempts);
-        }
+            snprintf(err, err_cap,
+                     "web search is not available in this "
+                     "session");
+        else
+            snprintf(err, err_cap, "web search failed: %s%s", attempts,
+                     blocked ? "; do not retry while it is paused" : "");
         return false;
     }
 

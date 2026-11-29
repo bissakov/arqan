@@ -116,7 +116,7 @@ def test_web_search_limit_and_empty_page(ctx):
     ctx.mock.reset()
     _, empty = run_web(ctx, "internet_search", {"query": "empty"})
     assert empty == (
-        "Search results: 0\nNo match from lite.\n"
+        "Search results: 0\n"
         "Try broader terms, or fewer quotes and operators."
     ), empty
 
@@ -159,12 +159,12 @@ def test_web_search_pauses_only_when_every_endpoint_refuses(ctx):
     assert len(ctx.mock.web_request_times) == 2, ctx.mock.web_request_times
 
 
-def test_web_search_names_every_endpoint_it_tried(ctx):
-    """A refusal must not read as the only attempt: the fallback is reported too."""
+def test_web_search_reports_every_distinct_failure(ctx):
+    """A refusal must not read as the only attempt: the fallback failure is reported too."""
     _, result = run_web_fallback(ctx, {"query": "bothfail"})
     assert result.startswith("ERROR: "), result
-    assert "lite" in result and "HTTP 202" in result, result
-    assert "html" in result and "layout was not recognized" in result, result
+    assert "HTTP 202" in result, result
+    assert "layout was not recognized" in result, result
     assert "paused for 2 minutes" in result and "do not retry" in result, result
     assert len(ctx.mock.web_request_times) == 2, ctx.mock.web_request_times
 
@@ -180,21 +180,20 @@ def test_web_search_tries_the_next_engine_when_one_finds_nothing(ctx):
 
 
 def test_web_search_reports_zero_only_when_every_engine_finds_nothing(ctx):
-    """Zero results name the engines that found nothing and suggest a broader query."""
+    """Zero results suggest a broader query and name no engine."""
     _, result = run_web_fallback(ctx, {"query": "allempty"})
     assert result.startswith("Search results: 0\n"), result
-    assert "No match from lite, html." in result, result
+    assert "lite" not in result and "html" not in result, result
     assert "quotes" in result and "operators" in result, result
     assert "untrusted" not in result and not result.startswith("ERROR"), result
     assert len(ctx.mock.web_calls) == 2, ctx.mock.web_calls
 
 
-def test_web_search_zero_results_name_the_engines_that_failed(ctx):
-    """An empty answer is reported, along with the engine that refused."""
+def test_web_search_zero_results_report_the_failures(ctx):
+    """An empty answer is reported, along with the failure of the other engine."""
     _, result = run_web_fallback(ctx, {"query": "emptyblocked"})
     assert result.startswith("Search results: 0\n"), result
-    assert "No match from lite." in result, result
-    assert "html" in result and "HTTP 403" in result, result
+    assert "HTTP 403" in result and "lite" not in result, result
     assert "paused for 2 minutes" in result, result
 
 
@@ -205,7 +204,7 @@ def test_web_search_reads_the_bing_empty_page(ctx):
         ARQAN_SEARCH_ENDPOINT=f"{ctx.mock.origin}/web/bing",
     )
     assert result.startswith("Search results: 0\n"), result
-    assert "No match from bing." in result, result
+    assert "bing" not in result, result
     assert "layout was not recognized" not in result, result
 
 
@@ -273,9 +272,10 @@ def test_web_search_auto_chain_ends_with_bing(ctx):
                      "/web/bing/search"], paths
     result = ctx.mock.tool_results()[-1]
     assert result.startswith("ERROR: "), result
-    assert result.count("paused for 2 minutes") == 4, result
-    assert "lite" in result and "html" in result and "brave" in result, result
-    assert "bing" in result and "do not retry" in result, result
+    assert result.count("paused for 2 minutes") == 1, result
+    assert "do not retry" in result, result
+    for engine in ("lite", "html", "brave", "bing"):
+        assert engine not in result, (engine, result)
 
 
 def test_web_search_reads_keyed_json_engines(ctx):
@@ -319,7 +319,7 @@ def test_web_search_reads_keyed_json_engines(ctx):
         ARQAN_SEARCH_ENDPOINT=f"{ctx.mock.origin}/web/searxng",
     )
     assert empty == (
-        "Search results: 0\nNo match from searxng.\n"
+        "Search results: 0\n"
         "Try broader terms, or fewer quotes and operators."
     ), empty
 
@@ -332,7 +332,7 @@ def test_web_search_keeps_the_key_out_of_a_failure(ctx):
         ARQAN_SEARCH_API_KEY="secret-key",
         ARQAN_SEARCH_ENGINE_ID="cx-1234",
     )
-    assert result.startswith("ERROR: ") and "google" in result, result
+    assert result.startswith("ERROR: ") and "google" not in result, result
     assert "secret-key" not in result and "cx-1234" not in result, result
 
 
@@ -343,7 +343,7 @@ def test_web_errors_hide_transport_detail(ctx):
         ctx, "brave", {"query": "ordinary"},
         ARQAN_SEARCH_ENDPOINT=dead,
     )
-    assert search.startswith("ERROR: ") and "brave" in search, search
+    assert search.startswith("ERROR: ") and "brave" not in search, search
     assert "could not connect" in search, search
     assert "127.0.0.1" not in search and "curl" not in search.lower(), search
 
@@ -358,7 +358,7 @@ def test_web_search_reports_a_changed_json_engine(ctx):
         ctx, "searxng", {"query": "changed"},
         ARQAN_SEARCH_ENDPOINT=f"{ctx.mock.origin}/web/searxng",
     )
-    assert result.startswith("ERROR: ") and "searxng" in result, result
+    assert result.startswith("ERROR: ") and "searxng" not in result, result
     assert "no results array" in result or "carried no results" in result, result
 
 

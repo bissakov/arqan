@@ -67,6 +67,10 @@
 
 ### Changed
 
+- `internet_search` no longer names the search engine in its results or
+  errors. An error that several engines share is reported once. The
+  `query` description tells the model that quotes and operators may be
+  ignored.
 - A `job` call in the transcript shows the description of the `bash` call
   or `batch` step that started the job, also in a resumed session.
 - MCP tools are named as in Claude Code: `mcp__<server>__<tool>` instead
