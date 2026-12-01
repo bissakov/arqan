@@ -88,8 +88,10 @@ b8 todo_parse(Str args_json, Arena *scratch, TodoList *out, char *err,
             return false;
         }
         if (text.n > AGENT_MAX_TODO_TEXT) {
-            snprintf(err, err_cap, "item %zu is %zu bytes, limit %d", i + 1,
-                     text.n, AGENT_MAX_TODO_TEXT);
+            snprintf(err, err_cap,
+                     "item %zu is %zu bytes, limit %d: shorten it and resend "
+                     "the whole list",
+                     i + 1, text.n, AGENT_MAX_TODO_TEXT);
             return false;
         }
         u8 status;

@@ -114,13 +114,41 @@ def test_an_oversized_list_is_refused_with_its_limit(ctx):
 
 def test_an_oversized_item_is_refused_with_its_limit(ctx):
     """Item text is bounded too, since every call is replayed."""
-    ctx.scenario(todo(("x" * 101, "pending"), final="understood"))
+    ctx.scenario(todo(("x" * 161, "pending"), final="understood"))
     s = ctx.spawn()
     s.submit("do the long thing")
     s.wait_turn_done()
 
     assert ctx.mock.tool_results() == [
-        "ERROR: item 1 is 101 bytes, limit 100"
+        "ERROR: item 1 is 161 bytes, limit 160: shorten it and resend the "
+        "whole list"
+    ], ctx.mock.tool_results()
+
+
+def test_an_item_a_little_over_the_advertised_limit_is_accepted(ctx):
+    """Models miscount, so an item a few bytes over 100 still fits."""
+    ctx.scenario(todo(("x" * 103, "pending"), final="understood"))
+    s = ctx.spawn()
+    s.submit("do the long thing")
+    s.wait_turn_done()
+
+    assert ctx.mock.tool_results() == [
+        "1 todo: 1 pending"
+    ], ctx.mock.tool_results()
+
+
+def test_an_item_of_100_characters_with_multibyte_text_is_accepted(ctx):
+    """maxLength counts characters, so 100 of them may take more than 100
+    bytes."""
+    text = "read \u2192 " + "x" * 93
+    assert len(text) == 100 and len(text.encode()) == 102
+    ctx.scenario(todo((text, "pending"), final="understood"))
+    s = ctx.spawn()
+    s.submit("do the long thing")
+    s.wait_turn_done()
+
+    assert ctx.mock.tool_results() == [
+        "1 todo: 1 pending"
     ], ctx.mock.tool_results()
 
 

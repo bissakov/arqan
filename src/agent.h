@@ -1712,9 +1712,13 @@ void diff_set_idle(void (*fn)(void *ud), void *ud);
  * in `Conv` are the state, and replay, resume and rewind rebuild it through
  * todo_rebuild rather than persisting anything of their own. A TodoList owns
  * its text and holds no arena pointers, so it can be assigned whole.
+ * The schema asks for AGENT_TODO_TEXT_ASKED characters per item, but models
+ * miscount and a character can take several bytes, so an item may take up
+ * to AGENT_MAX_TODO_TEXT bytes.
  */
 #define AGENT_MAX_TODOS        20
-#define AGENT_MAX_TODO_TEXT    100
+#define AGENT_TODO_TEXT_ASKED  100
+#define AGENT_MAX_TODO_TEXT    160
 #define AGENT_TODO_NONE        ((size_t)-1)
 #define AGENT_TODO_STALE_CALLS 8
 #define AGENT_TODO_COLD_CALLS  12
@@ -1727,6 +1731,7 @@ typedef struct {
     u8 status[AGENT_MAX_TODOS];
     size_t n;
 } TodoList;
+_Static_assert(AGENT_MAX_TODO_TEXT <= 255, "TodoList.len is a u8");
 
 b8 todo_parse(Str args_json, Arena *scratch, TodoList *out, char *err,
               size_t err_cap);

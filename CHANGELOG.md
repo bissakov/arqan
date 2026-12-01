@@ -126,6 +126,9 @@
 
 ### Fixed
 
+- The `todo` tool refused an item of just over 100 bytes, even one of 100
+  characters that used a non-ASCII character such as an arrow. It now takes
+  items up to 160 bytes, and the error for a longer one says to shorten it.
 - Clearing, resuming or compacting a session, or starting one from a plan,
   could let the new conversation overwrite the tools of a connected MCP
   server, often with image data. Every request then failed, for example
