@@ -3408,8 +3408,8 @@ void tools_init(ToolRegistry *r, Arena *persist, Arena *scratch,
 #define READS (BOTH | TOOL_IN_SUB)
 
     /* NOTE: the todo schema spells its bounds out, since ADD needs a literal. */
-    _Static_assert(AGENT_MAX_TODOS == 20 && AGENT_MAX_TODO_TEXT == 100,
-                   "the todo schema names maxItems 20 and 100 bytes");
+    _Static_assert(AGENT_MAX_TODOS == 20 && AGENT_TODO_TEXT_ASKED == 100,
+                   "the todo schema and description name 20 and 100");
 
     char *bash_schema = arena_alloc(persist, 1024, 1);
     if (!bash_schema) {
@@ -3594,7 +3594,8 @@ void tools_init(ToolRegistry *r, Arena *persist, Arena *scratch,
         "Record the step list for work of several rounds and keep it current. "
         "The call carries the whole list and replaces the previous one. Use it "
         "for three or more steps, keep one item in_progress, and mark an item "
-        "done as soon as it is done.",
+        "done as soon as it is done. Keep each item to one short line, under "
+        "100 characters.",
         "Track the step list", TOOL_IN_BUILD, TOOL_APPROVAL_NONE,
         "{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\","
         "\"maxItems\":20,\"items\":{\"type\":\"object\",\"properties\":{"
