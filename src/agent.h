@@ -635,6 +635,12 @@ b8 secret_erase(SecretSource src, Str account, char *err, size_t err_cap);
  *
  * A project file may add a provider but may not redefine one that a user or
  * system file names. A provider that only a project defines gets no key.
+ *
+ * `enabled = false` in a provider's section disables it: /model neither
+ * lists nor asks it, and its key, model settings and pins stay. Unlike the
+ * other fields, `enabled` may be set by a nearer file on a provider that a
+ * farther one defines. A provider named by the `provider` or
+ * `small_provider` setting still connects.
  */
 typedef struct {
     Str name[AGENT_MAX_ENDPOINTS];
@@ -645,6 +651,7 @@ typedef struct {
     Str small_model[AGENT_MAX_ENDPOINTS];
     ApiKind api[AGENT_MAX_ENDPOINTS];
     b8 from_project[AGENT_MAX_ENDPOINTS];
+    b8 disabled[AGENT_MAX_ENDPOINTS];
     size_t n;
 } Endpoints;
 
@@ -659,6 +666,8 @@ b8 endpoint_name_ok(Str name);
 b8 endpoints_put(Endpoints *e, Str name, Str base_url, ApiKind api, Arena *a);
 
 b8 endpoints_save_one(Str name, Str base_url, ApiKind api, Arena *scratch);
+
+b8 endpoints_set_enabled(Str name, b8 on, Arena *scratch);
 Str endpoints_small_model(Str name, Arena *scratch);
 Str endpoints_key(const Endpoints *e, size_t i, Arena *out, Arena *scratch,
                   char *err, size_t err_cap);
@@ -2067,8 +2076,8 @@ size_t provider_models(const Config *cfg, Arena *scratch, Str *out, size_t max,
                        char *err, size_t err_cap);
 
 /* ---- model catalog -------------------------------------------------------
- * Every model every configured provider serves, in one list: what /model
- * offers. An entry is a (provider, model) pair, because that is what a choice
+ * Every model every enabled provider serves, in one list: what /model offers.
+ * An entry is a (provider, model) pair, because that is what a choice
  * is. One id may be served by several providers, and picking an entry picks
  * the connection that serves it.
  *

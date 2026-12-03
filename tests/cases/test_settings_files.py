@@ -119,6 +119,54 @@ def test_a_provider_in_the_config_dirs_is_offered(ctx):
     s.key("esc")
 
 
+def toggle_sitewide(ctx, etc):
+    """Switch the one provider of the system config from /provider."""
+    s = ctx.spawn(XDG_CONFIG_DIRS=str(etc))
+    s.submit("/provider")
+    s.wait_status("providers")
+    s.key("down", "down", "down").sync()
+    assert "enable or disable" in s.popup_selected(), s.popup_selected()
+    s.key("enter")
+    s.wait_status("enable or disable a provider")
+    s.key("enter")
+    return s
+
+
+def test_a_provider_in_the_config_dirs_can_be_disabled(ctx):
+    """The user's file switches it off without copying its connection."""
+    ctx.scenario("models=alpha")
+    etc = ctx.tmp / "etc"
+    (etc / "arqan").mkdir(parents=True)
+    (etc / "arqan" / "config.toml").write_text(
+        f'[providers.sitewide]\nbase_url = "{ctx.mock.base_url}"\n'
+    )
+    s = toggle_sitewide(ctx, etc)
+    s.wait_text("disabled provider: sitewide")
+    assert ctx.settings(ctx.config_file()).get("providers.sitewide") == \
+        {"enabled": "false"}, ctx.settings(ctx.config_file())
+    s.submit("/model")
+    s.wait_status("pick a model")
+    assert ctx.mock.listings == ["Bearer test-key"], ctx.mock.listings
+
+
+def test_a_provider_the_config_dirs_disable_can_be_enabled(ctx):
+    """Dropping the user's line would leave the system's in force."""
+    ctx.scenario("models=alpha")
+    etc = ctx.tmp / "etc"
+    (etc / "arqan").mkdir(parents=True)
+    (etc / "arqan" / "config.toml").write_text(
+        f'[providers.sitewide]\nbase_url = "{ctx.mock.base_url}"\n'
+        f'enabled = false\n'
+    )
+    s = toggle_sitewide(ctx, etc)
+    s.wait_text("enabled provider: sitewide")
+    assert ctx.settings(ctx.config_file()).get("providers.sitewide") == \
+        {"enabled": "true"}, ctx.settings(ctx.config_file())
+    s.submit("/model")
+    s.wait_status("pick a model")
+    assert ctx.mock.listings == ["Bearer test-key", None], ctx.mock.listings
+
+
 def test_every_remembered_choice_lands_in_one_state_file(ctx):
     """Model, provider and telemetry share the state file and own no others."""
     ctx.scenario("models=alpha|beta")

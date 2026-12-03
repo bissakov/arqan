@@ -2617,6 +2617,8 @@ static Str help_build(Agent *ag) {
                      : "");
         buf_putf(&b, "- API: %.*s\n", (i32)api_name(endpoints.api[i]).n,
                  api_name(endpoints.api[i]).p);
+        if (endpoints.disabled[i])
+            buf_puts(&b, STR("- disabled: left out of /model\n"));
         buf_puts(&b, STR("- base URL: "));
         buf_json_str(&b, endpoints.base_url[i]);
         buf_putc(&b, '\n');
@@ -4130,7 +4132,9 @@ static void choose_model(Config *cfg, Arena *scratch) {
     Str names[AGENT_MAX_ENDPOINTS + 1];
 
     if (!catalog_endpoints(cfg, &eps, names, AGENT_MAX_ENDPOINTS + 1)) {
-        tui_notice(NO_PROVIDER_HINT);
+        tui_notice(eps.n ? STR("every provider is disabled: type /provider "
+                               "to enable one")
+                         : NO_PROVIDER_HINT);
         return;
     }
     Catalog cat;
@@ -4465,6 +4469,37 @@ static b8 delete_endpoint(Config *cfg, const Endpoints *eps, size_t i,
     return true;
 }
 
+static b8 toggle_endpoint(const Config *cfg, const Endpoints *eps, size_t i,
+                          Arena *scratch) {
+    Str name = eps->name[i];
+    b8 enable = eps->disabled[i];
+    if (eps->from_project[i]) {
+        notice_fmt("provider %.*s is defined in a project file: change it "
+                   "there",
+                   (i32)name.n, name.p);
+        return false;
+    }
+    if (!enable && str_eq(name, cfg->provider)) {
+        notice_fmt("provider %.*s serves the current model: pick another in "
+                   "/model first",
+                   (i32)name.n, name.p);
+        return false;
+    }
+    if (!enable && cfg->small_model.n && str_eq(name, cfg->small_provider)) {
+        notice_fmt("provider %.*s serves the small model: pick another in "
+                   "/model first",
+                   (i32)name.n, name.p);
+        return false;
+    }
+    if (!endpoints_set_enabled(name, enable, scratch)) {
+        tui_notice(STR("could not write the config file"));
+        return false;
+    }
+    notice_fmt("%s provider: %.*s", enable ? "enabled" : "disabled",
+               (i32)name.n, name.p);
+    return true;
+}
+
 static void manage_providers(Config *cfg, Arena *persist, Arena *scratch) {
     arena_reset(scratch);
     Endpoints eps;
@@ -4473,7 +4508,7 @@ static void manage_providers(Config *cfg, Arena *persist, Arena *scratch) {
         add_endpoint(cfg, scratch);
         return;
     }
-    TuiCmd *items = arena_new(scratch, TuiCmd, n + 2);
+    TuiCmd *items = arena_new(scratch, TuiCmd, n + 3);
     if (!items) {
         tui_notice(STR("out of memory listing providers"));
         return;
@@ -4483,10 +4518,12 @@ static void manage_providers(Config *cfg, Arena *persist, Arena *scratch) {
 
         b8 serving = str_eq(eps.name[i], cfg->provider);
         b8 anth = eps.api[i] == API_ANTHROPIC;
-        if (serving || anth) {
+        b8 off = eps.disabled[i];
+        if (serving || anth || off) {
             Buf b;
-            buf_init(&b, scratch, desc.n + 32);
+            buf_init(&b, scratch, desc.n + 48);
             if (serving) buf_puts(&b, STR("in use \xc2\xb7 "));
+            if (off) buf_puts(&b, STR("disabled \xc2\xb7 "));
             if (anth) buf_puts(&b, STR("anthropic \xc2\xb7 "));
             buf_puts(&b, eps.base_url[i]);
             if (buf_ok(&b)) desc = buf_finish(&b);
@@ -4497,9 +4534,12 @@ static void manage_providers(Config *cfg, Arena *persist, Arena *scratch) {
                         STR("An OpenAI- or Anthropic-compatible endpoint")};
     items[n + 1] = (TuiCmd){STR("+ delete a provider"),
                             STR("Remove its settings and stored credential")};
+    items[n + 2] =
+        (TuiCmd){STR("+ enable or disable a provider"),
+                 STR("Leave it out of /model but keep its settings")};
 
     size_t pick = 0;
-    if (!tui_pick(STR("providers"), items, n + 2, TUI_PICK_FIRST, TUI_PICK_NONE,
+    if (!tui_pick(STR("providers"), items, n + 3, TUI_PICK_FIRST, TUI_PICK_NONE,
                   &pick))
         return;
     if (pick == n) {
@@ -4511,6 +4551,13 @@ static void manage_providers(Config *cfg, Arena *persist, Arena *scratch) {
         if (tui_pick(STR("delete a provider"), items, n, TUI_PICK_FIRST,
                      TUI_PICK_NONE, &del))
             delete_endpoint(cfg, &eps, del, scratch);
+        return;
+    }
+    if (pick == n + 2) {
+        size_t which = 0;
+        if (tui_pick(STR("enable or disable a provider"), items, n,
+                     TUI_PICK_FIRST, TUI_PICK_NONE, &which))
+            toggle_endpoint(cfg, &eps, which, scratch);
         return;
     }
     edit_endpoint(cfg, &eps, pick, persist, scratch);

@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 
 #define ENDPOINT_SECTION STR("providers.")
+#define ENDPOINT_ENABLED STR("enabled")
 
 ApiKind api_from_str(Str s) {
     return str_eq(str_trim(s), STR("anthropic")) ? API_ANTHROPIC : API_OPENAI;
@@ -51,6 +52,23 @@ static void endpoint_warn_credential_keys(const Settings *s, Str section,
     }
 }
 
+static void endpoint_take_enabled(Endpoints *e, size_t at, const Settings *s,
+                                  Str section, Str where) {
+    Str v = str_trim(settings_get(s, section, ENDPOINT_ENABLED));
+    if (!v.n) return;
+    if (str_eq(v, STR("true")) || str_eq(v, STR("on"))) {
+        e->disabled[at] = false;
+    } else if (str_eq(v, STR("false")) || str_eq(v, STR("off"))) {
+        e->disabled[at] = true;
+    } else {
+        agent_log(AGENT_LOG_WARN,
+                  "ignoring enabled = %.*s for provider %.*s in %.*s: "
+                  "use true or false",
+                  (i32)v.n, v.p, (i32)e->name[at].n, e->name[at].p,
+                  (i32)where.n, where.p);
+    }
+}
+
 static void endpoints_collect(Endpoints *e, const Settings *s, Str where,
                               b8 project, Arena *a) {
     Str sections[AGENT_MAX_ENDPOINTS];
@@ -70,7 +88,11 @@ static void endpoints_collect(Endpoints *e, const Settings *s, Str where,
         endpoint_warn_credential_keys(s, sections[i], name);
         Str url =
             endpoint_field(s, sections[i], STR("base_url"), AGENT_MAX_URL);
-        if (!url.n) continue;
+        if (!url.n) {
+            if (known != ENDPOINT_NONE)
+                endpoint_take_enabled(e, known, s, sections[i], where);
+            continue;
+        }
         Str model =
             endpoint_field(s, sections[i], STR("model"), AGENT_MAX_MODEL_NAME);
         Str small = endpoint_field(s, sections[i], STR("small_model"),
@@ -82,6 +104,7 @@ static void endpoints_collect(Endpoints *e, const Settings *s, Str where,
         e->model[at] = str_dup_opt(a, model);
         e->small_model[at] = str_dup_opt(a, small);
         e->from_project[at] = project;
+        endpoint_take_enabled(e, at, s, sections[i], where);
     }
 }
 
@@ -120,6 +143,7 @@ b8 endpoints_put(Endpoints *e, Str name, Str base_url, ApiKind api, Arena *a) {
         e->name[i] = dup;
         e->model[i] = (Str){0};
         e->small_model[i] = (Str){0};
+        e->disabled[i] = false;
         e->n++;
     }
     Str url = str_dup(a, base_url);
@@ -142,6 +166,29 @@ b8 endpoints_save_one(Str name, Str base_url, ApiKind api, Arena *scratch) {
     Str keys[2] = {STR("base_url"), STR("api")};
     Str vals[2] = {base_url, api_name(api)};
     b8 ok = settings_set(path, section, keys, vals, 2, 0600, scratch);
+    scratch->off = mark;
+    return ok;
+}
+
+b8 endpoints_set_enabled(Str name, b8 on, Arena *scratch) {
+    if (!endpoint_name_ok(name)) return false;
+    size_t mark = scratch->off;
+    Str dir = paths_dir(AGENT_DIR_CONFIG, scratch);
+    Str path = paths_file(AGENT_DIR_CONFIG, AGENT_CONFIG_NAME, scratch);
+    Str section = endpoint_section(name, scratch);
+    b8 ok = dir.n && path.n && section.n && paths_ensure_dir(dir)
+            && settings_set_one(path, section, ENDPOINT_ENABLED,
+                                on ? (Str){0} : STR("false"), 0600, scratch);
+    /* NOTE: a system config file may disable the provider too, and taking
+     * the user's line out leaves that one in force. */
+    if (ok && on) {
+        Endpoints e;
+        endpoints_load(&e, scratch);
+        size_t i = endpoints_find(&e, name);
+        if (i != ENDPOINT_NONE && e.disabled[i])
+            ok = settings_set_one(path, section, ENDPOINT_ENABLED, STR("true"),
+                                  0600, scratch);
+    }
     scratch->off = mark;
     return ok;
 }

@@ -33,7 +33,8 @@ size_t catalog_endpoints(const Config *cfg, const Endpoints *e, Str *out,
 
     if (n < max && cfg && !cfg->provider.n && cfg->base_url_set)
         out[n++] = (Str){0};
-    for (size_t i = 0; e && i < e->n && n < max; i++) out[n++] = e->name[i];
+    for (size_t i = 0; e && i < e->n && n < max; i++)
+        if (!e->disabled[i]) out[n++] = e->name[i];
     return n;
 }
 
