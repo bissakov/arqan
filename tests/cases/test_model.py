@@ -390,18 +390,21 @@ def test_a_favorite_survives_the_search_box(ctx):
 
 
 # ---- models of every provider --------------------------------------------
-def two_providers(ctx, pins="", keys=False):
+def two_providers(ctx, pins="", keys=False, disabled=()):
     """Two stored endpoints, `mock` serving the chosen model.
 
     Both are served by the same mock: what is under test is which provider a
     row belongs to, not what an endpoint answers. `pins` is written under
-    `spare`, since a pin belongs to the endpoint that serves the model.
+    `spare`, since a pin belongs to the endpoint that serves the model. The
+    providers named in `disabled` get `enabled = false`.
     """
+    def off(name):
+        return "enabled = false\n" if name in disabled else ""
     ctx.write_config(
         f'[providers.mock]\nbase_url = "{ctx.mock.base_url}"\n'
-        f'api = "openai"\n\n'
+        f'api = "openai"\n' + off("mock") + '\n'
         f'[providers.spare]\nbase_url = "{ctx.mock.base_url}"\n'
-        f'api = "openai"\n'
+        f'api = "openai"\n' + off("spare")
     )
     if keys:
         c = ctx.home / ".local" / "state" / "arqan" / "credentials.toml"
@@ -525,6 +528,60 @@ def test_a_pin_its_provider_no_longer_lists_is_not_offered(ctx):
     s = open_two_provider_picker(ctx, pins="delta")
     assert "delta" not in s.text(), s.text()
     assert len(named_rows(s)) == 6, s.text()
+
+
+def test_a_disabled_provider_is_neither_asked_nor_listed(ctx):
+    """A provider the user cannot reach costs no wait and no failure notice.
+
+    Its pins stay in the state file but get no row.
+    """
+    ctx.scenario("models=alpha|beta|gamma")
+    two_providers(ctx, pins="beta", keys=True, disabled=("spare",))
+    s = ctx.spawn(ARQAN_MODEL=None, ARQAN_BASE_URL=None, ARQAN_API_KEY=None)
+    open_picker(ctx, s)
+    assert ctx.mock.listings == ["Bearer sk-mock"], ctx.mock.listings
+    text = s.text()
+    assert "spare" not in text, text
+    assert "* beta" not in text, text
+    assert "could not list" not in text, text
+    assert "@" not in text, "one provider is left, so no row names one"
+
+
+def test_manual_entry_does_not_offer_a_disabled_provider(ctx):
+    """With one provider left, Ctrl-O does not ask which one serves the id."""
+    ctx.scenario("models=alpha|beta|gamma")
+    two_providers(ctx, disabled=("spare",))
+    s = ctx.spawn(ARQAN_MODEL=None, ARQAN_BASE_URL=None, ARQAN_API_KEY=None)
+    open_picker(ctx, s)
+    s.key("ctrl-o")
+    s.wait_text("model id")
+    assert "which provider serves it" not in s.text(), s.text()
+
+
+def test_with_every_provider_disabled_the_picker_says_how_to_enable_one(ctx):
+    """Being told to add a provider would be wrong: two are configured."""
+    ctx.scenario("models=alpha")
+    two_providers(ctx, disabled=("mock", "spare"))
+    ctx.state_file().write_text("")
+    s = ctx.spawn(ARQAN_MODEL=None, ARQAN_BASE_URL=None, ARQAN_API_KEY=None)
+    s.submit("/model")
+    s.wait_text("every provider is disabled")
+    assert ctx.mock.listings == [], ctx.mock.listings
+
+
+def test_an_unknown_enabled_value_is_reported_and_dropped(ctx):
+    """A typo does not hide a provider: the line is refused, not guessed at."""
+    ctx.scenario("models=alpha|beta|gamma")
+    ctx.write_config(
+        f'[providers.mock]\nbase_url = "{ctx.mock.base_url}"\n\n'
+        f'[providers.spare]\nbase_url = "{ctx.mock.base_url}"\n'
+        f'enabled = maybe\n'
+    )
+    s = ctx.spawn(ARQAN_MODEL=None, ARQAN_BASE_URL=None, ARQAN_API_KEY=None)
+    s.wait_text("ignoring enabled = maybe")
+    open_picker(ctx, s)
+    assert len(ctx.mock.listings) == 2, ctx.mock.listings
+    assert "alpha @ spare" in named_rows(s), s.text()
 
 
 def unreachable_provider(ctx, pins="delta"):

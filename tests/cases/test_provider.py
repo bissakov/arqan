@@ -218,6 +218,107 @@ def test_deleting_a_provider_forgets_its_pins(ctx):
         ctx.settings(ctx.state_file())
 
 
+def toggle_provider(s, stored, row):
+    """Pick `row` under "+ enable or disable a provider".
+
+    The menu lists the `stored` providers, then add, delete and this one.
+    """
+    s.submit("/provider")
+    s.wait_status("providers")
+    s.key(*(["down"] * (stored + 2))).sync()
+    assert "enable or disable" in s.popup_selected(), s.popup_selected()
+    s.key("enter")
+    s.wait_status("enable or disable a provider")
+    s.key(*(["down"] * row), "enter")
+    return s
+
+
+def test_a_provider_can_be_disabled_without_losing_anything(ctx):
+    """Disabling is one line in its section: the key and the pins stay."""
+    write_provider(ctx, "work", ctx.mock.base_url, key="sk-work")
+    write_provider(ctx, "home", ctx.mock.base_url, key="sk-home")
+    select_provider(ctx, "work", model="mock-model")
+    with ctx.state_file().open("a") as f:
+        f.write("\n[favorites.home]\nmodels = beta\n")
+    ctx.scenario("models=alpha|beta")
+    s = first_run(ctx)
+    toggle_provider(s, 2, 1)
+    s.wait_text("disabled provider: home")
+
+    assert [p.get("enabled") for p in store(ctx)] == [None, "false"], \
+        store(ctx)
+    assert creds(ctx) == {"work": "sk-work", "home": "sk-home"}, creds(ctx)
+    assert ctx.settings(ctx.state_file())["favorites.home"] == \
+        {"models": "beta"}, ctx.settings(ctx.state_file())
+    assert active(ctx) == "work", ctx.state()
+
+    s.submit("/provider")
+    s.wait_status("providers")
+    s.key("down").sync()
+    assert "disabled" in s.popup_selected(), s.popup_selected()
+    s.key("esc")
+    s.wait_status("ready")
+    s.submit("/model")
+    s.wait_status("pick a model")
+    assert ctx.mock.listings == ["Bearer sk-work"], ctx.mock.listings
+
+
+def test_a_disabled_provider_can_be_enabled_again(ctx):
+    """Enabling takes the line back out, so the section reads as it did."""
+    write_provider(ctx, "work", ctx.mock.base_url, key="sk-work")
+    write_provider(ctx, "home", ctx.mock.base_url, key="sk-home")
+    before = store(ctx)
+    with ctx.config_file().open("a") as f:
+        f.write("enabled = false\n")          # the last section is home's
+    select_provider(ctx, "work", model="mock-model")
+    ctx.scenario("models=alpha|beta")
+    s = first_run(ctx)
+    toggle_provider(s, 2, 1)
+    s.wait_text("enabled provider: home")
+    assert store(ctx) == before, store(ctx)
+
+    s.submit("/model")
+    s.wait_status("pick a model")
+    assert ctx.mock.listings == ["Bearer sk-work", "Bearer sk-home"], \
+        ctx.mock.listings
+
+
+def test_the_provider_in_use_cannot_be_disabled(ctx):
+    """Its model would leave /model while every turn still went to it."""
+    write_provider(ctx, "work", ctx.mock.base_url, key="sk-work")
+    write_provider(ctx, "home", ctx.mock.base_url, key="sk-home")
+    select_provider(ctx, "work", model="mock-model")
+    s = first_run(ctx)
+    toggle_provider(s, 2, 0)
+    s.wait_text("work serves the current model")
+    assert all("enabled" not in p for p in store(ctx)), store(ctx)
+
+
+def test_the_small_models_provider_cannot_be_disabled(ctx):
+    """Titles and compaction would still go to a provider the user turned off."""
+    write_provider(ctx, "work", ctx.mock.base_url, key="sk-work")
+    write_provider(ctx, "home", ctx.mock.base_url, key="sk-home")
+    p = ctx.state_file()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("provider = work\nmodel = mock-model\n"
+                 "small_model = beta\nsmall_provider = home\n")
+    s = first_run(ctx)
+    toggle_provider(s, 2, 1)
+    s.wait_text("home serves the small model")
+    assert all("enabled" not in p for p in store(ctx)), store(ctx)
+
+
+def test_a_project_provider_is_not_switched_from_the_tui(ctx):
+    """The user's file cannot reach a provider only a project defines."""
+    ctx.write_project_config(
+        f'[providers.repo]\nbase_url = "{ctx.mock.base_url}"\n')
+    s = first_run(ctx)
+    toggle_provider(s, 1, 0)
+    s.wait_text("repo is defined in a project file")
+    assert "providers.repo" not in ctx.settings(ctx.config_file()), \
+        ctx.settings(ctx.config_file())
+
+
 def test_deleting_the_active_provider_leaves_no_stale_selection(ctx):
     """The removed current provider is forgotten and cannot receive a turn."""
     write_provider(ctx, "work", ctx.mock.base_url, key="sk-work")

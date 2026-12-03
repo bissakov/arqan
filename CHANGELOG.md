@@ -64,6 +64,13 @@
   next message rebuilds the cache. Hide it with `/statusline`.
   `status_fields` now defaults to `4095`; a mask saved earlier leaves the
   field off.
+- A provider can be disabled with "+ enable or disable a provider" in
+  `/provider`, or `enabled = false` in its `[providers.<name>]` section.
+  `/model` does not list a disabled provider or ask it for models. Its key,
+  model settings and pinned models stay, and come back when it is enabled
+  again. `/provider` refuses to disable the provider that serves the current
+  model or the small model, and does not change a provider that a project
+  file defines.
 
 ### Changed
 
