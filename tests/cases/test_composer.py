@@ -399,12 +399,65 @@ def test_paste_then_enter_submits_the_whole_message(ctx):
 
 
 def test_paste_does_not_run_a_command(ctx):
-    """A pasted slash line is text: it neither completes nor submits."""
+    """A pasted slash line is text: it neither completes nor submits, and the
+    composer shows the escape that keeps it text."""
     s = ctx.spawn()
     s.paste("/clear\nrest")
     s.sync()
-    assert s.composer_body(2) == ["/clear", "rest"], s.composer_lines(2)
+    assert s.composer_body(2) == ["\\/clear", "rest"], s.composer_lines(2)
     assert ctx.mock.requests == []
+
+
+def test_pasted_path_line_reaches_the_model_as_text(ctx):
+    """Pasted command output that starts with a path reaches the model as
+    written."""
+    ctx.scenario("text=got+it")
+    s = ctx.spawn()
+    s.paste("/usr/bin/ld: cannot find -lfoo")
+    s.sync()
+    assert s.composer_text() == "\\/usr/bin/ld: cannot find -lfoo", \
+        s.composer_lines()
+    s.submit()
+    s.wait_turn_done()
+    body = ctx.mock.requests[-1]["messages"][-1]["content"]
+    assert body == "/usr/bin/ld: cannot find -lfoo", body
+
+
+def test_pasted_bang_line_does_not_run_a_shell(ctx):
+    """A paste that starts with "!" goes to the model, never to the shell."""
+    ctx.scenario("text=got+it")
+    s = ctx.spawn()
+    s.paste("!echo pasted-not-run")
+    s.sync()
+    assert s.composer_text() == "\\!echo pasted-not-run", s.composer_lines()
+    s.submit()
+    s.wait_turn_done()
+    body = ctx.mock.requests[-1]["messages"][-1]["content"]
+    assert body == "!echo pasted-not-run", body
+    assert "\u25c6  shell" not in s.text(), s.text()
+
+
+def test_deleting_the_paste_escape_runs_the_command(ctx):
+    """The escape is an ordinary character: delete it and the paste is a
+    command again."""
+    s = ctx.spawn()
+    s.paste("/title")
+    s.sync()
+    s.key("home", "delete").sync()
+    assert s.composer_text() == "/title", s.composer_lines()
+    s.submit()
+    s.wait_text("nothing to name yet")
+    assert ctx.mock.requests == [], ctx.mock.requests
+
+
+def test_paste_after_typed_text_is_not_escaped(ctx):
+    """Only a paste at the start of the draft is escaped, so a path pasted
+    as a command argument stays as it is."""
+    s = ctx.spawn()
+    s.type("/export ").sync()
+    s.paste("/tmp/out.md")
+    s.sync()
+    assert s.composer_text() == "/export /tmp/out.md", s.composer_lines()
 
 
 def test_paste_while_a_turn_runs_is_kept(ctx):
