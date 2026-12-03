@@ -130,9 +130,14 @@
   copy behind. The turns rewound past can no longer be resumed. A rewind to
   the first message, or in a session live in another arqan, still starts a
   new file.
+- A paste at the start of the composer that begins with `/` or `!` gets a
+  `\` in front, so it is sent as a message instead of run as a command.
+  Delete the `\` to run it.
 
 ### Fixed
 
+- A message that started with `\/` or `\!` and was sent while a turn ran
+  reached the model with the `\` still in it.
 - The `todo` tool refused an item of just over 100 bytes, even one of 100
   characters that used a non-ASCII character such as an arrow. It now takes
   items up to 160 bytes, and the error for a longer one says to shorten it.

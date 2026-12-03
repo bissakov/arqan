@@ -166,6 +166,21 @@ def test_a_message_submitted_mid_turn_runs_after_the_reply(ctx):
     assert messages[-1]["content"] == "and then this"
 
 
+def test_an_escaped_message_queued_mid_turn_loses_its_escape(ctx):
+    """The escape means the same mid-turn as at the prompt: the model gets
+    the text after it, not the backslash."""
+    s = running_turn(ctx)
+    s.paste("/usr/bin/ld: cannot find -lfoo")
+    s.sync()
+    s.key("enter")
+    s.wait_text("message queued")
+    ctx.mock.release()
+    s.wait_turn_done()
+    assert len(ctx.mock.requests) == 2, ctx.mock.requests
+    body = ctx.mock.requests[-1]["messages"][-1]["content"]
+    assert body == "/usr/bin/ld: cannot find -lfoo", body
+
+
 def test_a_queued_message_joins_the_turn_after_its_tool(ctx):
     """Tool calls receive their results before queued steering reaches the
     provider, preserving the tool-call sequence on the wire."""

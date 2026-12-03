@@ -6719,6 +6719,12 @@ static void paste_byte(i32 c) {
     char run[PASTE_RUN_MAX];
     size_t run_n = paste_run(c, &g_tui.paste_cr, run);
     if (!run_n) return;
+    if (g_tui.input_cur == 0 && run_n == 1
+        && (run[0] == '/' || run[0] == '!')) {
+        run[1] = run[0];
+        run[0] = '\\';
+        run_n = 2;
+    }
 
     char *buf = g_bulk.input;
     size_t n = g_tui.input_n, cur = g_tui.input_cur;
@@ -7329,8 +7335,11 @@ static void busy_submit(void) {
                 STR("a message is already queued; " TUI_KEY_ESC " cancels it"));
             return;
         }
-        memcpy(g_bulk.queued, g_bulk.input, g_tui.input_n);
-        g_tui.queued_n = g_tui.input_n;
+        b8 escaped = g_tui.input_n >= 2 && g_bulk.input[0] == '\\'
+                     && (g_bulk.input[1] == '/' || g_bulk.input[1] == '!');
+        size_t skip = escaped ? 1 : 0;
+        memcpy(g_bulk.queued, g_bulk.input + skip, g_tui.input_n - skip);
+        g_tui.queued_n = g_tui.input_n - skip;
         if (g_tui.hist)
             history_add(g_tui.hist, (Str){g_bulk.input, g_tui.input_n});
         composer_clear();
