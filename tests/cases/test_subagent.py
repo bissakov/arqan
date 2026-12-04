@@ -250,6 +250,22 @@ def test_the_subagent_runs_read_only_shell_commands_only(ctx):
     assert not (ctx.work / "s").exists()
 
 
+def test_the_subagent_cannot_start_a_background_job(ctx):
+    """A subagent has no job tool, so a job it started could not be followed."""
+    a_small_tree(ctx)
+    ctx.scenario(collect(ctx))
+    s = spawn(ctx, sub='tool=bash:{"command":"ls","description":"x",'
+                       '"background":true}')
+    s.submit("delegate it")
+    s.wait_text("done")
+    s.wait_turn_done()
+
+    results = [m["content"] for r in sub_requests(ctx)
+               for m in r.get("messages", []) if m.get("role") == "tool"]
+    assert any("background is unavailable to a subagent" in r
+               for r in results), results
+
+
 def test_the_subagent_keeps_the_sandbox_in_free_mode(ctx):
     """Free drops the sandbox for the parent only: the delegate is read-only
     by contract, and the sandbox is what holds it to that."""

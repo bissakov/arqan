@@ -23,6 +23,12 @@ def bash_for(command: str, timeout_ms: int) -> str:
                                  "timeout_ms": timeout_ms})
 
 
+def bash_bg(command: str, **extra) -> str:
+    args = {"command": command, "description": "qzx", "background": True}
+    args.update(extra)
+    return "bash:" + json.dumps(args)
+
+
 def job(**args) -> str:
     return "job:" + json.dumps(args)
 
@@ -246,6 +252,180 @@ def test_a_full_table_waits_instead_of_orphaning(ctx):
     waited = out[8].split("\n\n[jobs ended: ")
     assert len(waited) <= 2, out[8]
     assert waited[0].endswith("[exit 0]"), out[8]
+
+
+def test_a_background_command_is_a_job_from_the_start(ctx):
+    """background hands the command over at once, however long the deadline,
+    and the command runs on."""
+    ctx.scenario("tool=" + bash_bg("sleep 3; touch finished.txt")
+                 + ",final_text=started")
+    s = ctx.spawn(TMPDIR=str(ctx.work), ARQAN_SHELL_TIMEOUT_MS="60000")
+    s.submit("start it")
+    s.wait_text("started")
+    s.wait_turn_done()
+
+    started = results(ctx)[0]
+    assert re.search(r"\[still running as job 1 after 0s\]$", started), started
+    assert not (ctx.work / "finished.txt").exists(), "bash waited for it"
+    assert "\u2514\u2500 still running as job 1" in s.text(), s.text()
+    assert wait_for_file(ctx.work / "finished.txt"), "the job was killed"
+
+
+def test_background_commands_run_side_by_side(ctx):
+    """Three starts in one response run at once, so collecting all three
+    takes about as long as one of them."""
+    starts = "".join("tool=" + bash_bg("sleep 1.5; echo run-%d" % i) + ","
+                     for i in range(3))
+    waits = "".join("tool=" + job(action="wait") + "," for _ in range(3))
+    ctx.scenario(starts + waits + "final_text=collected")
+    s = ctx.spawn(TMPDIR=str(ctx.work), ARQAN_SHELL_TIMEOUT_MS="60000")
+    started = time.monotonic()
+    s.submit("run three things")
+    s.wait_text("collected")
+    s.wait_turn_done()
+    elapsed = time.monotonic() - started
+
+    out = results(ctx)
+    for i in range(3):
+        assert "still running as job %d" % (i + 1) in out[i], out[i]
+    collected = "\n".join(out[3:6])
+    for i in range(3):
+        assert "run-%d" % i in collected, collected
+        assert "[job %d exit 0 after" % (i + 1) in collected, collected
+    assert elapsed < 3.5, f"the jobs ran one after another: {elapsed:.1f}s"
+
+
+def test_a_wait_without_an_id_answers_with_the_first_job_to_end(ctx):
+    """wait with no id returns the job that ends first, whichever it is, so
+    a failure is not hidden behind a longer job."""
+    ctx.scenario(
+        "tool=" + bash_bg("sleep 3; echo slow-one")
+        + ",tool=" + bash_bg("sleep 0.3; echo fast-one")
+        + ",tool=" + job(action="wait") + ",tool=" + job(action="wait")
+        + ",final_text=collected"
+    )
+    s = ctx.spawn(TMPDIR=str(ctx.work), ARQAN_SHELL_TIMEOUT_MS="60000")
+    s.submit("run two things")
+    s.wait_text("collected")
+    s.wait_turn_done()
+
+    first, second = results(ctx)[2], results(ctx)[3]
+    assert "fast-one" in first, first
+    assert "[job 2 exit 0 after" in first, first
+    assert "slow-one" not in first, first
+    assert "slow-one" in second, second
+    assert "[job 1 exit 0 after" in second, second
+    assert "jobs ended" not in second, second
+    assert "\u25c6  job wait" in s.text(), s.text()
+
+
+def test_a_wait_without_an_id_collects_a_job_that_already_ended(ctx):
+    """A job that ended before the wait, and whose output was never read,
+    answers the wait at once."""
+    ctx.scenario(
+        "tool=" + bash_bg("sleep 0.2; echo early-one")
+        + ",tool=" + bash("sleep 0.6")
+        + ",tool=" + job(action="wait", timeout_ms=200000)
+        + ",final_text=collected"
+    )
+    s = ctx.spawn(TMPDIR=str(ctx.work), ARQAN_SHELL_TIMEOUT_MS="60000")
+    s.submit("run it")
+    s.wait_text("collected")
+    s.wait_turn_done()
+
+    out = results(ctx)
+    assert "[jobs ended: job 1 exit 0" in out[1], out[1]
+    assert "early-one" in out[2], out[2]
+    assert "[job 1 exit 0 after" in out[2], out[2]
+
+
+def test_a_wait_without_an_id_that_runs_out_names_the_running_jobs(ctx):
+    """When no job ends in time, the answer says which ones are still going."""
+    ctx.scenario(
+        "tool=" + bash_bg("sleep 5") + ",tool=" + bash_bg("sleep 5")
+        + ",tool=" + job(action="wait", timeout_ms=300)
+        + ",final_text=waited"
+    )
+    s = ctx.spawn(TMPDIR=str(ctx.work), ARQAN_SHELL_TIMEOUT_MS="60000")
+    s.submit("start and wait briefly")
+    s.wait_text("waited")
+    s.wait_turn_done()
+
+    out = results(ctx)[2]
+    assert not out.startswith("ERROR:"), out
+    assert "[no job ended in 0s; still running: job 1, job 2]" in out, out
+
+
+def test_a_wait_without_an_id_and_nothing_to_collect_is_an_error(ctx):
+    """With no job running or holding unread output, there is nothing to
+    wait for."""
+    ctx.scenario("tool=" + job(action="wait") + ",final_text=looked")
+    s = ctx.spawn(TMPDIR=str(ctx.work))
+    s.submit("wait for something")
+    s.wait_text("looked")
+    s.wait_turn_done()
+
+    out = results(ctx)[0]
+    assert out.startswith("ERROR:"), out
+    assert "no job is running or holds unread output" in out, out
+
+
+def test_a_full_table_refuses_a_background_start(ctx):
+    """A background start never turns into a wait: with every slot taken it
+    is refused before the command runs."""
+    starts = "".join("tool=" + bash_bg("sleep 5") + "," for _ in range(8))
+    ctx.scenario(starts + "tool=" + bash_bg("touch ninth.txt")
+                 + ",final_text=refused")
+    s = ctx.spawn(TMPDIR=str(ctx.work), ARQAN_SHELL_TIMEOUT_MS="60000")
+    s.submit("start nine things")
+    s.wait_text("refused")
+    s.wait_turn_done()
+
+    out = results(ctx)
+    assert len(out) == 9, out
+    for r in out[:8]:
+        assert "still running as job" in r, r
+    assert out[8].startswith("ERROR:"), out[8]
+    assert "all 8 job slots are taken" in out[8], out[8]
+    assert not (ctx.work / "ninth.txt").exists(), "the refused command ran"
+
+
+def test_background_arguments_are_checked(ctx):
+    """background is a boolean, and it does not combine with timeout_ms."""
+    ctx.scenario(
+        "tool=bash:" + json.dumps({"command": "touch one.txt",
+                                   "description": "qzx",
+                                   "background": "yes"})
+        + ",tool=" + bash_bg("touch two.txt", timeout_ms=500)
+        + ",final_text=refused"
+    )
+    s = ctx.spawn(TMPDIR=str(ctx.work), ARQAN_SHELL_TIMEOUT_MS="60000")
+    s.submit("start things")
+    s.wait_text("refused")
+    s.wait_turn_done()
+
+    not_bool, both = results(ctx)
+    assert not_bool.startswith("ERROR:"), not_bool
+    assert "background must be true or false" in not_bool, not_bool
+    assert both.startswith("ERROR:"), both
+    assert "give background or timeout_ms, not both" in both, both
+    assert not (ctx.work / "one.txt").exists()
+    assert not (ctx.work / "two.txt").exists()
+
+
+def test_no_deadline_refuses_a_background_start(ctx):
+    """With detaching turned off there are no jobs to start."""
+    ctx.scenario("tool=" + bash_bg("touch started.txt") + ",final_text=refused")
+    s = ctx.spawn(TMPDIR=str(ctx.work), ARQAN_SHELL_TIMEOUT_MS="0")
+    s.submit("start it")
+    s.wait_text("refused")
+    s.wait_turn_done()
+
+    out = results(ctx)[0]
+    assert out.startswith("ERROR:"), out
+    assert "background is unavailable in this session: every command is " \
+        "waited out" in out, out
+    assert not (ctx.work / "started.txt").exists()
 
 
 def test_a_job_does_not_outlive_the_session(ctx):
@@ -499,6 +679,22 @@ def test_the_shared_waiting_time_is_in_the_descriptions(ctx):
         tools["job"]["description"], tools["job"]
 
 
+def test_background_and_waiting_for_any_job_are_in_the_descriptions(ctx):
+    """The model learns it can start a job at once and collect whichever
+    ends first."""
+    ctx.scenario("final_text=done")
+    s = ctx.spawn()
+    s.submit("hello")
+    s.wait_turn_done()
+
+    tools = {t["function"]["name"]: t["function"]
+             for t in ctx.mock.requests[0]["tools"]}
+    props = tools["bash"]["parameters"]["properties"]
+    assert props["background"]["type"] == "boolean", props
+    assert "background" in tools["bash"]["description"], tools["bash"]
+    assert "without an id" in tools["job"]["description"], tools["job"]
+
+
 def test_a_quick_command_after_the_round_limit_still_finishes(ctx):
     """Past the limit, a command still gets a moment to finish, so a quick
     check does not turn into a job."""
@@ -559,6 +755,7 @@ def test_no_deadline_leaves_jobs_out_of_the_bash_description(ctx):
     bash = next(t["function"] for t in ctx.mock.requests[0]["tools"]
                 if t["function"]["name"] == "bash")
     assert "timeout_ms" not in bash["parameters"]["properties"], bash
+    assert "background" not in bash["parameters"]["properties"], bash
     assert "timeout_ms" not in bash["description"], bash["description"]
     assert " job" not in bash["description"], bash["description"]
     assert "every command is waited out" in bash["description"], \
