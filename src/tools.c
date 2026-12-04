@@ -1138,7 +1138,9 @@ b8 shell_capture(Str cmd, Buf *out, char *err, size_t err_cap) {
  * whichever one forgot to drain would stall the build it was told to watch.
  * The drainer appends to the log the spill already opened for the call, so
  * one file holds the output from its first byte, and it exits when the last
- * writer closes the pipe.
+ * writer closes the pipe. The log then moves to a name keyed by the job id,
+ * since a rerun of the command would otherwise replace the file the job
+ * still writes.
  */
 
 static void job_release(Job *j) {
@@ -1290,6 +1292,14 @@ static u32 job_detach(pid_t pid, i32 pipe_fd, Spill *spill, Str cmd) {
     size_t written = 0;
     i32 log = spill_release(spill, path, sizeof path, &written);
     if (log < 0) return 0;
+
+    u32 id = g_tools.job.seq + 1;
+    /* NOTE: no command holds a nul byte, so this key never names its log. */
+    char key[16] = {0};
+    i32 key_n = snprintf(key + 1, sizeof key - 1, "job %u", id);
+    if (key_n > 0)
+        spill_move(path, sizeof path, "bash", "log",
+                   (Str){key, (size_t)key_n + 1});
 
     pid_t drainer = fork();
     if (drainer < 0) {

@@ -188,6 +188,21 @@ i32 spill_release(Spill *s, char *path, size_t path_cap, size_t *written) {
     return fd;
 }
 
+b8 spill_move(char *path, size_t path_cap, const char *tool, const char *ext,
+              Str key) {
+    Spill to;
+    spill_open(&to, tool, ext, key);
+    if (to.fd < 0) return false;
+    close(to.fd);
+    size_t n = strlen(to.path);
+    if (n >= path_cap || rename(path, to.path) != 0) {
+        unlink(to.path);
+        return false;
+    }
+    memcpy(path, to.path, n + 1);
+    return true;
+}
+
 void spill_note(Buf *out, const char *path, size_t written, b8 full) {
     char size[32];
     spill_size_text(size, sizeof size, written);

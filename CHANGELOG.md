@@ -11,6 +11,13 @@
 - `job` with `action` set to `wait` and no id waits for whichever job ends
   first.
 
+### Fixed
+
+- Running a command again while an earlier run of it was still a job
+  replaced that job's log. The job's result then named the new run's log,
+  and freeing the job's slot deleted it. Each job now keeps a log of its
+  own.
+
 ## [0.13.0] - 2026-12-04
 
 ### Added

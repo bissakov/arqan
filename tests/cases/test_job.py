@@ -370,6 +370,33 @@ def test_a_wait_without_an_id_and_nothing_to_collect_is_an_error(ctx):
     assert "no job is running or holds unread output" in out, out
 
 
+def test_a_rerun_leaves_a_running_job_its_own_log(ctx):
+    """The same command started twice gets two logs, so each result names
+    the file that holds that job's output."""
+    ctx.write_file("marker.txt", "first-run\n")
+    cmd = "cat marker.txt; sleep 1"
+    ctx.scenario(
+        "tool=" + bash_bg(cmd)
+        + ",tool=" + bash("echo second-run > marker.txt")
+        + ",tool=" + bash_bg(cmd)
+        + ",tool=" + job(id=1) + ",tool=" + job(id=2)
+        + ",final_text=collected"
+    )
+    s = ctx.spawn(TMPDIR=str(ctx.work), ARQAN_SHELL_TIMEOUT_MS="60000")
+    s.submit("run it twice")
+    s.wait_text("collected")
+    s.wait_turn_done()
+
+    out = results(ctx)
+    named = [re.search(r"\[output continues in (\S+) \(", out[i])
+             for i in (0, 2)]
+    assert all(named), out
+    first, second = (Path(m.group(1)) for m in named)
+    assert first != second, first
+    assert first.read_text() == "first-run\n", first.read_text()
+    assert second.read_text() == "second-run\n", second.read_text()
+
+
 def test_a_full_table_refuses_a_background_start(ctx):
     """A background start never turns into a wait: with every slot taken it
     is refused before the command runs."""
