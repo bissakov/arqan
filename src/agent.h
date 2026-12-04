@@ -2506,6 +2506,9 @@ void tui_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 b8 tui_readline(const char *prompt, char *buf, size_t cap, size_t *out_n);
 
 void tui_set_input(Str s);
+/* The draft replaced by `s`, with the cursor at byte `cur`, or at the end
+ * when `cur` is past it. */
+void tui_set_input_at(Str s, size_t cur);
 Str tui_input(void);
 /* The draft replaced by `s`, cleaned the way a paste is: CRLF to LF, a tab to
  * spaces, control bytes dropped. False, and the draft untouched, when the

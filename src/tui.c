@@ -5666,13 +5666,18 @@ static b8 history_recall(i32 dir, char *buf, size_t *n, size_t *cur) {
     return true;
 }
 
-void tui_set_input(Str s) {
+void tui_set_input_at(Str s, size_t cur) {
     if (!g_tui.fullscreen) return;
     composer_load(g_bulk.input, &g_tui.input_n, &g_tui.input_cur, s);
+    if (cur < g_tui.input_n) g_tui.input_cur = cur;
     g_tui.comp_dismissed = false;
     g_tui.hist_nav = false;
     completion_refresh();
     repaint();
+}
+
+void tui_set_input(Str s) {
+    tui_set_input_at(s, s.n);
 }
 
 Str tui_input(void) {

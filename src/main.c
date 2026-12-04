@@ -3251,6 +3251,7 @@ static void pending_drop_unnamed(Agent *ag, Str carried) {
     if (!ag->pending_n || !tui_is_fullscreen()) return;
     size_t mark = ag->scratch->off;
     Str draft = tui_input();
+    size_t cur = tui_input_cursor();
 
     b8 named[AGENT_MAX_MEDIA_PER_TURN] = {0};
     size_t live = 0;
@@ -3275,7 +3276,9 @@ static void pending_drop_unnamed(Agent *ag, Str carried) {
 
     Buf b;
     buf_init(&b, ag->scratch, draft.n + 32);
+    size_t moved = SIZE_MAX;
     for (size_t i = 0; i < draft.n; i++) {
+        if (moved == SIZE_MAX && i >= cur) moved = b.n;
         size_t num, len;
         if (!media_tag_at(draft, i, ag->pending_n, &num, &len)) {
             buf_putc(&b, draft.p[i]);
@@ -3285,7 +3288,7 @@ static void pending_drop_unnamed(Agent *ag, Str carried) {
         i += len - 1;
     }
     Str line = buf_finish(&b);
-    if (buf_ok(&b) && !str_eq(line, draft)) tui_set_input(line);
+    if (buf_ok(&b) && !str_eq(line, draft)) tui_set_input_at(line, moved);
 
     size_t base = ag->pending[0];
     if (n)
@@ -3298,20 +3301,32 @@ static void pending_drop_unnamed(Agent *ag, Str carried) {
 }
 
 
+static b8 composer_space(char c) {
+    return c == ' ' || c == '\n';
+}
+
 static void composer_restore_pending(const Agent *ag) {
     if (!ag->pending_n) return;
     size_t mark = ag->scratch->off;
     Str draft = tui_input();
+    size_t cur = tui_input_cursor();
+    if (cur > draft.n) cur = draft.n;
     Buf b;
     buf_init(&b, ag->scratch, draft.n + 32 * ag->pending_n);
-    buf_puts(&b, draft);
+    buf_puts(&b, str_take(draft, cur));
+    b8 placed = false;
     for (size_t i = 0; i < ag->pending_n; i++) {
         if (draft_names_image(draft, i + 1)) continue;
-        if (b.n && b.p[b.n - 1] != ' ') buf_putc(&b, ' ');
-        buf_putf(&b, "[Image #%zu] ", i + 1);
+        if (b.n && !composer_space(b.p[b.n - 1])) buf_putc(&b, ' ');
+        buf_putf(&b, "[Image #%zu]", i + 1);
+        placed = true;
     }
+    if (placed && (cur == draft.n || !composer_space(draft.p[cur])))
+        buf_putc(&b, ' ');
+    size_t want = b.n;
+    buf_puts(&b, str_drop(draft, cur));
     Str line = buf_finish(&b);
-    if (line.n && !str_eq(line, draft)) tui_set_input(line);
+    if (placed && buf_ok(&b)) tui_set_input_at(line, want);
     ag->scratch->off = mark;
 }
 
