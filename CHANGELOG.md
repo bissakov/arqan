@@ -4,6 +4,14 @@
 
 ### Added
 
+- Alt-T and Alt-Shift-T, or `/reasoning next` and `/reasoning prev`, step
+  the model's reasoning level forward and back through its efforts and
+  off, or through its thinking budgets when it uses those. The level is
+  saved, as a change in `/settings` is.
+- Alt-M and Alt-Shift-M, or `/model next` and `/model prev`, switch to the
+  next or previous favorite model. Favorites of a disabled provider are
+  skipped. On macOS, the Alt keys need the terminal's Option as Meta
+  setting.
 - An "Auto-answer after" row in `/settings` sets how long a question with a
   recommended answer waits before it takes that answer: off, or 1, 2, 3, 5,
   10, 15, 30 or 60 minutes. The choice is remembered as `ask_timeout_ms`.
@@ -136,6 +144,9 @@
 
 ### Fixed
 
+- With its reasoning level set to off, a model's status line dropped the
+  level, and the mode took its place and read like a level. The status
+  line now shows `off`.
 - A message that started with `\/` or `\!` and was sent while a turn ran
   reached the model with the `\` still in it.
 - The `todo` tool refused an item of just over 100 bytes, even one of 100

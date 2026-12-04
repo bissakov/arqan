@@ -75,6 +75,7 @@ typedef struct {
     Str provider;
     Str reasoning_effort;
     Str thinking_budget;
+    b8 reasoning_levels;
     AgentMode mode;
     PermissionPolicy permissions;
     Str base_url;
@@ -3518,19 +3519,20 @@ static void repaint(void) {
         if (g_tui.status_visible[TUI_STATUS_MODEL])
             put_status_field(g_tui.model, theme_sgr(THEME_TEXT), body_cols,
                              &used, &have_field);
+        Str effort = g_tui.reasoning_effort;
+        Str budget = g_tui.thinking_budget;
+        b8 effort_on = effort.n && !str_eq_ci(effort, STR("off"));
+        b8 budget_on = budget.n && !str_eq_ci(budget, STR("off"));
         if (g_tui.status_visible[TUI_STATUS_REASONING]) {
-            Str effort = g_tui.reasoning_effort;
-            b8 off = str_eq(effort, STR("off")) || str_eq(effort, STR("Off"))
-                     || str_eq(effort, STR("OFF"));
-            if (!off)
+            if (effort_on)
                 put_status_field(effort, theme_sgr(THEME_TEXT), body_cols,
+                                 &used, &have_field);
+            else if (g_tui.reasoning_levels && !budget_on)
+                put_status_field(STR("off"), theme_sgr(THEME_TEXT), body_cols,
                                  &used, &have_field);
         }
         if (g_tui.status_visible[TUI_STATUS_THINKING]) {
-            Str budget = g_tui.thinking_budget;
-            b8 off = str_eq(budget, STR("off")) || str_eq(budget, STR("Off"))
-                     || str_eq(budget, STR("OFF"));
-            if (budget.n && !off) {
+            if (budget_on) {
                 char thinking[AGENT_MAX_REASONING_LIST + 10];
                 i32 n = snprintf(thinking, sizeof thinking, "thinking %.*s",
                                  (i32)budget.n, budget.p);
@@ -3863,9 +3865,10 @@ void tui_set_provider(Str name) {
     repaint();
 }
 
-void tui_set_reasoning(Str effort, Str thinking_budget) {
+void tui_set_reasoning(Str effort, Str thinking_budget, b8 has_levels) {
     g_tui.reasoning_effort = effort;
     g_tui.thinking_budget = thinking_budget;
+    g_tui.reasoning_levels = has_levels;
     repaint();
 }
 
@@ -5070,7 +5073,11 @@ enum {
     KEY_BOTTOM,
 
     KEY_KILL_WORD,
-    KEY_KILL_PREV_WORD
+    KEY_KILL_PREV_WORD,
+    KEY_REASONING_NEXT,
+    KEY_REASONING_PREV,
+    KEY_MODEL_NEXT,
+    KEY_MODEL_PREV
 };
 
 static struct {
@@ -5209,6 +5216,10 @@ static i32 read_escape(void) {
         case 'F': return KEY_NEXT_WORD;
         case 'd':
         case 'D': return KEY_KILL_WORD;
+        case 't': return KEY_REASONING_NEXT;
+        case 'T': return KEY_REASONING_PREV;
+        case 'm': return KEY_MODEL_NEXT;
+        case 'M': return KEY_MODEL_PREV;
         case 0x7f:
         case 0x08: return KEY_KILL_PREV_WORD;
         default: break;
@@ -6680,8 +6691,22 @@ typedef enum {
     ED_MODE,
     ED_ATTACH,
     ED_TASK,
-    ED_EDITOR
+    ED_EDITOR,
+    ED_REASONING_NEXT,
+    ED_REASONING_PREV,
+    ED_MODEL_NEXT,
+    ED_MODEL_PREV
 } EdAction;
+
+static const char *step_command(EdAction action) {
+    switch (action) {
+        case ED_REASONING_NEXT: return "/reasoning next";
+        case ED_REASONING_PREV: return "/reasoning prev";
+        case ED_MODEL_NEXT: return "/model next";
+        case ED_MODEL_PREV: return "/model prev";
+        default: return NULL;
+    }
+}
 
 
 static b8 composer_vertical(i32 dir, char *buf, size_t *n, size_t *cur) {
@@ -7098,6 +7123,16 @@ static void ed_end(Ed *e) {
     X(KEY_NEWLINE, "Alt/Shift-Enter", "Inserts a line break", ed_newline(e);) \
     X(KEY_SHIFT_TAB, "Shift-Tab", "Switches between Build and Plan mode",     \
       e->action = ED_MODE;)                                                   \
+    X(KEY_REASONING_NEXT, TUI_KEY_REASONING_NEXT,                             \
+      "Steps to the model's next reasoning level",                            \
+      e->action = ED_REASONING_NEXT;)                                         \
+    X(KEY_REASONING_PREV, TUI_KEY_REASONING_PREV,                             \
+      "Steps to the model's previous reasoning level",                        \
+      e->action = ED_REASONING_PREV;)                                         \
+    X(KEY_MODEL_NEXT, TUI_KEY_MODEL_NEXT,                                     \
+      "Switches to the next favorite model", e->action = ED_MODEL_NEXT;)      \
+    X(KEY_MODEL_PREV, TUI_KEY_MODEL_PREV,                                     \
+      "Switches to the previous favorite model", e->action = ED_MODEL_PREV;)  \
     X(KEY_MOUSE_DOWN, "Click", "Starts a selection",                          \
       sel_begin(g_mouse.row, g_mouse.col);                                    \
       e->keep_sel = true;                                                     \
@@ -7459,6 +7494,12 @@ static void poll_input(void) {
         else if (action == ED_EDITOR)
             tui_notice(STR("the editor opens between turns; " TUI_KEY_ESC
                            " interrupts this one"));
+        else if (action == ED_REASONING_NEXT || action == ED_REASONING_PREV)
+            tui_notice(STR("reasoning changes between turns; " TUI_KEY_ESC
+                           " interrupts this one"));
+        else if (action == ED_MODEL_NEXT || action == ED_MODEL_PREV)
+            tui_notice(STR("the model changes between turns; " TUI_KEY_ESC
+                           " interrupts this one"));
         dirty = true;
     }
     if (dirty) repaint();
@@ -7510,8 +7551,8 @@ b8 tui_readline(const char *prompt, char *buf, size_t cap, size_t *out_n) {
             return false;
         }
         if (action == ED_REWIND || action == ED_EXPAND || action == ED_MODE
-            || action == ED_ATTACH || action == ED_TASK
-            || action == ED_EDITOR) {
+            || action == ED_ATTACH || action == ED_TASK || action == ED_EDITOR
+            || step_command(action)) {
             char cmd[AGENT_MAX_PATH + 16];
             size_t n;
             if (action == ED_ATTACH)
@@ -7526,6 +7567,8 @@ b8 tui_readline(const char *prompt, char *buf, size_t cap, size_t *out_n) {
                     len = snprintf(cmd, sizeof cmd, "/task");
                 else if (action == ED_EDITOR)
                     len = snprintf(cmd, sizeof cmd, "/editor");
+                else if (step_command(action))
+                    len = snprintf(cmd, sizeof cmd, "%s", step_command(action));
                 else
                     len =
                         snprintf(cmd, sizeof cmd, "/expand %u", g_tui.click_id);

@@ -94,8 +94,9 @@ static size_t commands_init(b8 images, b8 subagents, b8 mcp) {
     g_commands.v[n++] =
         (TuiCmd){STR("/compact"),
                  STR("Summarize this session and continue in a new one")};
-    g_commands.v[n++] =
-        (TuiCmd){STR("/model"), STR("Pick the model, from any provider")};
+    g_commands.v[n++] = (TuiCmd){
+        STR("/model"), STR("Pick the model; next or prev steps the favorites "
+                           "(" TUI_KEY_MODEL_NEXT ")")};
     g_commands.v[n++] =
         (TuiCmd){STR("/provider"), STR("Add, edit or remove a provider")};
     g_commands.v[n++] = (TuiCmd){
@@ -133,6 +134,10 @@ static size_t commands_init(b8 images, b8 subagents, b8 mcp) {
         (TuiCmd){STR("/keys"), STR("Show the keyboard shortcuts")};
     g_commands.v[n++] =
         (TuiCmd){STR("/settings"), STR("Change how " AGENT_NAME " behaves")};
+    g_commands.v[n++] = (TuiCmd){STR("/reasoning"),
+                                 STR("Step the reasoning level: next or prev "
+                                     "(" TUI_KEY_REASONING_NEXT
+                                     ", " TUI_KEY_REASONING_PREV ")")};
     g_commands.v[n++] =
         (TuiCmd){STR("/statusline"), STR("Choose what the status line shows")};
     g_commands.v[n++] = (TuiCmd){STR("/theme"), STR("Choose the colour theme")};
@@ -216,6 +221,12 @@ static void one_shot_diag(const char *kind, Str name, Str text) {
 static void say_busy(const char *what) {
     tui_set_status(what);
     tui_activity(str_c(what));
+}
+
+static void show_reasoning(const Config *cfg) {
+    b8 has_levels = (cfg->reasoning_efforts.n || cfg->thinking_budgets.n)
+                    && !cfg->reasoning_template.n;
+    tui_set_reasoning(cfg->reasoning_effort, cfg->thinking_budget, has_levels);
 }
 
 static void on_reason(Str delta, void *ud) {
@@ -3546,6 +3557,12 @@ static b8 command_offered(Str name) {
     return false;
 }
 
+static Str command_word(Str line) {
+    for (size_t i = 0; i < line.n; i++)
+        if (line.p[i] == ' ') return str_take(line, i);
+    return line;
+}
+
 
 static void telemetry_command(Str line) {
     Str word = line;
@@ -3691,7 +3708,7 @@ static b8 edit_model_profile(Config *cfg, Str provider, Str model,
     }
     if (live) {
         ctx_set_window(&g_ctx, cfg->context_window);
-        tui_set_reasoning(cfg->reasoning_effort, cfg->thinking_budget);
+        show_reasoning(cfg);
     }
     tui_notice(STR("model settings saved"));
     return true;
@@ -4087,7 +4104,7 @@ static b8 use_model(Config *cfg, const Endpoints *eps, Str provider, Str model,
     ctx_model_changed(&g_ctx);
     cache_guard_begin(&g_cache);
     ctx_set_window(&g_ctx, cfg->context_window);
-    tui_set_reasoning(cfg->reasoning_effort, cfg->thinking_budget);
+    show_reasoning(cfg);
     tui_set_setup_hint((Str){0});
     tui_set_setup(false);
     b8 wrote =
@@ -4149,6 +4166,48 @@ static void choose_model(Config *cfg, Arena *scratch) {
         return;
     if (!use_model(cfg, &eps, provider, model, scratch, true, &saved)) return;
     model_chosen_notice(provider, model, verified, saved);
+}
+
+static b8 provider_listed(const Str *names, size_t n, Str provider) {
+    for (size_t i = 0; i < n; i++)
+        if (str_eq(names[i], provider)) return true;
+    return false;
+}
+
+static void step_model(Config *cfg, Arena *scratch, i32 dir) {
+    arena_reset(scratch);
+    Endpoints eps;
+    endpoints_load(&eps, scratch);
+    Str names[AGENT_MAX_ENDPOINTS + 1];
+    size_t names_n =
+        catalog_endpoints(cfg, &eps, names, AGENT_MAX_ENDPOINTS + 1);
+    Favorites fav;
+    favorites_load(&fav, &eps, scratch);
+    size_t usable[AGENT_MAX_FAVORITES];
+    size_t n = 0, at = SIZE_MAX;
+    for (size_t f = 0; f < fav.n; f++) {
+        if (!provider_listed(names, names_n, fav.provider[f])) continue;
+        if (str_eq(fav.provider[f], cfg->provider)
+            && str_eq(fav.model[f], cfg->model))
+            at = n;
+        usable[n++] = f;
+    }
+    if (!n) {
+        tui_notice(STR("no favorite models; pin one with " TUI_KEY_FAVORITE
+                       " in /model"));
+        return;
+    }
+    if (n == 1 && at == 0) {
+        tui_notice(STR("the only favorite model is already in use"));
+        return;
+    }
+    size_t pick = at == SIZE_MAX ? (dir > 0 ? 0 : n - 1)
+                                 : (at + (dir > 0 ? 1 : n - 1)) % n;
+    Str provider = fav.provider[usable[pick]];
+    Str model = fav.model[usable[pick]];
+    b8 saved = false;
+    if (!use_model(cfg, &eps, provider, model, scratch, true, &saved)) return;
+    model_chosen_notice(provider, model, true, saved);
 }
 
 
@@ -4461,7 +4520,7 @@ static b8 delete_endpoint(Config *cfg, const Endpoints *eps, size_t i,
         cfg->reasoning_effort = (Str){0};
         cfg->thinking_budget = (Str){0};
         cfg->reasoning_template = (Str){0};
-        tui_set_reasoning((Str){0}, (Str){0});
+        show_reasoning(cfg);
         tui_set_setup(true);
         tui_set_setup_hint(setup_hint(cfg, scratch));
     }
@@ -4876,7 +4935,7 @@ static b8 remember_reasoning(Config *cfg, Arena *scratch, b8 effort,
         scratch->off = mark;
         return false;
     }
-    tui_set_reasoning(cfg->reasoning_effort, cfg->thinking_budget);
+    show_reasoning(cfg);
     if (effort)
         p.reasoning_effort = value;
     else
@@ -4884,6 +4943,39 @@ static b8 remember_reasoning(Config *cfg, Arena *scratch, b8 effort,
     b8 ok = model_profile_save(cfg->provider, cfg->model, &p, scratch);
     scratch->off = mark;
     return ok;
+}
+
+static i32 step_direction(Str arg) {
+    arg = str_trim(arg);
+    if (str_eq(arg, STR("next"))) return 1;
+    if (str_eq(arg, STR("prev"))) return -1;
+    return 0;
+}
+
+static void step_reasoning(Agent *ag, i32 dir) {
+    Config *cfg = ag->cfg;
+    b8 effort = cfg->reasoning_effort.n
+                || (!cfg->thinking_budget.n && cfg->reasoning_efforts.n);
+    Str list = effort ? cfg->reasoning_efforts : cfg->thinking_budgets;
+    if (!list.n) {
+        tui_notice(STR(
+            "this model has no reasoning levels; add them with " TUI_KEY_CONFIGURE
+            " in /model"));
+        return;
+    }
+    Str next = list_step(
+        list, effort ? cfg->reasoning_effort : cfg->thinking_budget, dir);
+    b8 remembered = remember_reasoning(cfg, ag->scratch, effort, next);
+    if (!str_eq(effort ? cfg->reasoning_effort : cfg->thinking_budget, next)) {
+        tui_notice(STR("could not change the reasoning level"));
+        return;
+    }
+    Str shown = next.n ? next : STR("off");
+    notice_fmt("%s: %.*s%s", effort ? "reasoning effort" : "thinking budget",
+               (i32)shown.n, shown.p,
+               remembered ? ""
+                          : "; not remembered: could not write provider "
+                            "settings");
 }
 
 typedef struct {
@@ -5437,6 +5529,7 @@ static b8 on_busy_command(Str line, void *ud) {
         return true;
     }
     Str name = {cmd, resolve_alias(cmd, line.n, sizeof cmd)};
+    Str word = command_word(name);
 
     b8 ran;
     if (str_eq(name, STR("/settings")))
@@ -5457,10 +5550,10 @@ static b8 on_busy_command(Str line, void *ud) {
     } else if (str_eq(name, STR("/copy"))) {
         copy_last_reply(ag->conv);
         ran = true;
-    } else if (command_offered(name)) {
+    } else if (command_offered(word)) {
         notice_fmt("%.*s waits until the turn ends; " TUI_KEY_ESC
                    " stops the turn",
-                   (i32)name.n, name.p);
+                   (i32)word.n, word.p);
         return false;
     } else {
         notice_fmt("unknown command: %.*s", (i32)name.n, name.p);
@@ -6761,7 +6854,7 @@ i32 main(i32 argc, char **argv) {
               opts.have_prompt);
     tui_set_permissions(cfg.permissions);
     if (cfg.provider.n) tui_set_provider(cfg.provider);
-    tui_set_reasoning(cfg.reasoning_effort, cfg.thinking_budget);
+    show_reasoning(&cfg);
     highlight_init(argv[0]);
     if (resumed) {
         tui_batch_begin();
@@ -6923,6 +7016,15 @@ i32 main(i32 argc, char **argv) {
                           "commands"));
             continue;
         }
+        if (!strcmp(line, "/reasoning") || !strncmp(line, "/reasoning ", 11)) {
+            Str arg = str_trim((Str){line + 10, ln - 10});
+            i32 dir = arg.n ? step_direction(arg) : 1;
+            if (dir)
+                step_reasoning(&agent, dir);
+            else
+                tui_notice(STR("usage: /reasoning [next|prev]"));
+            continue;
+        }
         if (!strcmp(line, "/fork")) {
             fork_session(&agent);
             continue;
@@ -7005,6 +7107,17 @@ i32 main(i32 argc, char **argv) {
         }
         if (!strcmp(line, "/model")) {
             choose_model(&cfg, &scratch);
+            continue;
+        }
+        if (!strncmp(line, "/model ", 7)) {
+            Str arg = str_trim((Str){line + 6, ln - 6});
+            i32 dir = step_direction(arg);
+            if (!arg.n)
+                choose_model(&cfg, &scratch);
+            else if (dir)
+                step_model(&cfg, &scratch, dir);
+            else
+                tui_notice(STR("usage: /model [next|prev]"));
             continue;
         }
         if (!strcmp(line, "/provider")) {
