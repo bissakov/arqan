@@ -4,10 +4,11 @@
 OpenAI-compatible Chat Completions API or to the Anthropic Messages API, and
 runs in a fullscreen TUI.
 
-The model can read, search, write and patch files, run shell commands, search
-the web and fetch pages. It can also ask you to pick between options, keep a
-step list, and hand a read-only question to a subagent. You approve file
-changes and shell commands unless you turn that off.
+The model can read files, including the text of PDFs, write and patch them,
+run shell commands, search code by its syntax, search the web and fetch pages.
+It can also ask you to pick between options, keep a step list, and hand a
+read-only question to a subagent. You approve file changes and shell commands
+unless you turn that off.
 
 Linux x86_64 only.
 
@@ -131,9 +132,11 @@ command, writes or patches a file, calls an MCP tool, or reads outside the
 project. You can approve one call or the whole class until arqan exits. With
 `permissions = "free"` it never asks. Change it in `/settings`.
 
-A shell command made only of reading programs runs without asking. On Linux it
-runs under Landlock with writes and the network denied, and reads only the
-project and the system directories. No child process gets your API keys. Set
+A shell command made only of reading programs runs without asking. It runs
+under Landlock: writes are denied, reads are limited to the project and the
+system directories, and on Linux 6.7 and later TCP is denied. In Build mode
+with `permissions = "free"`, commands run without the sandbox; Plan mode and
+subagents keep it. No child process gets your API keys. Set
 `ARQAN_DUMPABLE=1` to allow core dumps and debugger attach.
 
 ### Commands
@@ -147,16 +150,18 @@ project and the system directories. No child process gets your API keys. Set
 | `/compact` | Summarize this session and continue in a new one |
 | `/title` | Name this session; `/title auto` lets the small model do it |
 | `/export` | Export this session as Markdown |
-| `/model` | Pick a model from any provider |
-| `/provider` | Add, edit or remove a provider |
+| `/model` | Pick a model from any provider; `next` or `prev` steps through favorites (Alt-M, Alt-Shift-M) |
+| `/provider` | Add, edit, remove, enable or disable a provider |
+| `/reasoning` | Step the reasoning level: `next` or `prev` (Alt-T, Alt-Shift-T) |
 | `/mode` | Switch between Build and Plan mode (Shift+Tab) |
+| `/editor` | Write the message in vi, vim or nvim (Ctrl-G) |
 | `/attach` | Attach an image, by path or from the clipboard (Ctrl-V) |
 | `/copy` | Copy the last reply to the clipboard |
 | `/find` (`/search`) | Search the transcript (Ctrl-R) |
 | `/todo` | Show the model's step list |
 | `/diff` | Show what this session changed, as `git diff` |
 | `/task` | Show what the subagent is doing (Ctrl-O) |
-| `/mcp` | List, approve, reject, restart or disable MCP servers |
+| `/mcp` | Manage MCP servers and load their prompts |
 | `/settings` (`/config`) | Change settings |
 | `/statusline` | Choose what the status line shows |
 | `/theme` | Choose the colour theme |
@@ -188,6 +193,10 @@ images. Give a path, pick a file with `@`, or paste from the clipboard with
 Ctrl-V (needs `wl-paste`, `xclip` or `pngpaste`). An image over the size limit
 is refused, not resized. Set `images = "off"` to send no images at all.
 
+PNG images show in the transcript in kitty and Ghostty, and under tmux with
+`allow-passthrough` (see [tmux](#tmux)). Each request sends only the newest
+images that fit in `image_budget_mb`, 16 MB of encoded data by default.
+
 ### Sessions
 
 Every conversation is saved per working directory, under
@@ -206,6 +215,11 @@ to only compact with `/compact`, or `"off"` to never do it.
 A provider is a connection: a base URL, an API type and a key. A model is a
 pair of provider and model name. `/model` lists models from every provider,
 so you never switch provider by hand.
+
+Ctrl-F in `/model` adds a model to your favorites, the list that
+`/model next` and `/model prev` step through. To hide a provider from `/model`
+without losing its key and settings, disable it in `/provider` or set
+`enabled = false` in its `[providers.<name>]` section.
 
 `/provider` saves the connection to your config file and the key to
 `${XDG_STATE_HOME:-$HOME/.local/state}/arqan/credentials.toml` with mode 0600.
@@ -262,9 +276,9 @@ or widens what the model may do. These settings are refused in a project file:
 
 `base_url`, `api`, `api_key`, `permissions`, `telemetry`, `notify_command`,
 `search_endpoint`, `search_api_key`, `search_engine_id`, `small_provider`,
-`stream_timeout_ms`, `ask_timeout_ms`, `shell_timeout_ms`, `images`,
-`cache_guard`, `subagent_tasks`, `subagent_slice_ms`, `mcp`,
-`mcp_timeout_ms`.
+`stream_timeout_ms`, `ask_timeout_ms`, `ask_timeout_note`,
+`shell_timeout_ms`, `images`, `cache_guard`, `subagent_tasks`,
+`subagent_slice_ms`, `mcp`, `mcp_timeout_ms`.
 
 A refused line is reported and dropped. A provider defined in a project file
 gets no API key and may not redefine a provider you configured. arqan also
@@ -291,6 +305,7 @@ that others can write to.
 | `stream_timeout_ms` | `300000` | How long a streamed reply may send nothing before it fails; `0` for no limit |
 | `shell_timeout_ms` | `120000` | Longest wait for a shell command |
 | `ask_timeout_ms` | `180000` | How long a question with a recommended answer waits for you |
+| `ask_timeout_note` | `true` | Tell the model when a timeout picked the answer |
 | `small_model` | | Cheaper model for titles, and optionally compaction and subagents |
 | `small_provider` | | Provider of `small_model` |
 | `auto_title` | `true` | Name a session after its first turn (needs `small_model`) |
@@ -305,6 +320,7 @@ that others can write to.
 | `subagent_tasks` | `1` | Subagent tasks that may run at once |
 | `subagent_slice_ms` | `120000` | How long a subagent task runs before it reports back; `0` for no limit |
 | `images` | `auto` | `auto` or `off` |
+| `image_budget_mb` | `16` | Megabytes of encoded images one request may carry, 8 to 64 |
 | `search_backend` | `auto` | See [Web search](#web-search) |
 | `search_endpoint` | | SearXNG URL |
 | `search_api_key` | | Brave API or Google key |
@@ -377,6 +393,9 @@ directory or in a project `.arqan` directory:
 project file does not start until you approve it with `/mcp approve <name>`.
 The file is read again before each turn.
 
+MCP tools are named `mcp__<server>__<tool>`; use that name in
+`disable_tools`.
+
 ### Notifications
 
 When a turn ends or needs your input, arqan notifies through the terminal with
@@ -393,16 +412,19 @@ model's replies, file paths, tool arguments or URLs. Nothing is sent anywhere.
 ## tmux
 
 arqan copies (`/copy` and mouse selection) with OSC 52 and notifies with
-OSC 9. Both work over ssh with no helper program. tmux drops both by default.
-Add to `~/.tmux.conf`:
+OSC 9. Both work over ssh with no helper program.
+
+Under tmux, arqan copies with `tmux load-buffer -w -`, which works with tmux's
+default `set-clipboard external`. tmux before 3.2 refuses that command, and
+arqan then tells you to set `set-clipboard on`. tmux drops notifications and
+transcript images unless passthrough is on. Add to `~/.tmux.conf`:
 
 ```sh
-set -s set-clipboard on        # allow copying
-set -g allow-passthrough all   # allow notifications from any pane (tmux 3.4+;
-                               # 'on' covers only visible panes)
+set -g allow-passthrough all   # allow notifications and images from any pane
+                               # (tmux 3.4+; 'on' covers only visible panes)
 ```
 
-`set-clipboard` also needs the outer terminal to have the `Ms` capability.
+Copying also needs the outer terminal to have the `Ms` capability.
 tmux adds it on its own only when `TERM` matches `xterm*`. For another
 terminal, add `set -as terminal-features ',<term>:clipboard'`.
 
@@ -411,9 +433,6 @@ host, so arqan there finds tmux from `TERM` instead. This needs `TERM` to
 start with `tmux`, as it does with `set -g default-terminal tmux-256color`.
 With a `screen*` value, or when `TERM` is changed on the way, tmux drops the
 notifications. tmux inside tmux is not supported.
-
-arqan cannot confirm that a copy worked. Under tmux it tells you which option
-must be on.
 
 ## Build from source
 
@@ -429,6 +448,11 @@ make minimal    # bin/arqan only
 `arqan-highlight` does syntax highlighting in code blocks. arqan looks for it
 next to its own binary, then on `PATH`. Without it, code shows without colour.
 
+Optional programs:
+
+- `ast-grep` on `PATH` turns on the `code_search` tool.
+- `nvim`, `vim` or `vi` lets Ctrl-G edit the message.
+
 ## Development
 
 The app is a unity build: `src/main.c` includes every `.c` file, and
@@ -439,7 +463,10 @@ not `malloc`. `AGENTS.md` has the full rules.
 make test         # end-to-end TUI suite
 make test-unit    # arena, string and JSON tests
 make test-asan    # ASan and UBSan
+make test-fil     # Fil-C memory safety (needs /opt/fil)
+make lint         # cppcheck, sparse and flawfinder
 make bench        # benchmarks and stress cases
+make bench-guard  # this tree against the commit under it
 make fmt          # format with clang-format
 make check-format # check formatting only
 ```
@@ -448,9 +475,10 @@ make check-format # check formatting only
 `pipx install clang-format==22.1.8`. CI runs `make check-format`.
 
 See [tests/README.md](tests/README.md) for writing test cases,
-[bench/README.md](bench/README.md) for the benchmarks, and
+[bench/README.md](bench/README.md) for the benchmarks,
 [packaging/linux/README.md](packaging/linux/README.md) for building and
-publishing release packages.
+publishing release packages, and [RELEASING.md](RELEASING.md) for making a
+release.
 
 ## Performance
 

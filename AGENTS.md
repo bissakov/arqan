@@ -229,7 +229,16 @@ For replies, commit messages, docs and changelog entries alike:
   unasked.
 - When a decision is the user's, ask, and offer concrete options.
 
-README.md and AGENTS.md must not be edited without explicit user approval.
+## README.md and AGENTS.md
+
+Before any edit to `README.md` or `AGENTS.md`, get the user's approval through
+`ask_user`, even when the user asked for the edit. Name each section, say what
+is wrong with it, and give the text you propose.
+
+When a change alters something `README.md` describes, such as a command,
+setting, default, key, tool or install step, find the sections it makes wrong
+while you make the change, and ask before the change is committed. A note at
+the end of the reply comes too late: the change may already be in `main`.
 
 ## Handoff
 
