@@ -39,6 +39,7 @@ extern char **environ;
 #define MCP_TOOL_SEPARATOR "__"
 #define MCP_LIST_RESOURCES "ListMcpResourcesTool"
 #define MCP_READ_RESOURCE  "ReadMcpResourceTool"
+#define MCP_BRIEF_BYTES    96
 
 typedef struct {
     char name[AGENT_MCP_NAME_BYTES];
@@ -1830,6 +1831,50 @@ static Str mcp_trim_utf8(Str s, size_t max) {
     return (Str){s.p, n};
 }
 
+static Str mcp_first_sentence(Str desc) {
+    desc = str_trim(desc);
+    size_t end = 0;
+    while (end < desc.n && desc.p[end] != '\n' && desc.p[end] != '\r') {
+        b8 stop =
+            desc.p[end] == '.' && (end + 1 == desc.n || desc.p[end + 1] == ' ');
+        end++;
+        if (stop) break;
+    }
+    return str_trim(str_take(desc, end));
+}
+
+static void mcp_put_brief(Buf *out, Str desc, Str server) {
+    Str first = mcp_first_sentence(desc);
+    if (!first.n) {
+        buf_putf(out, "From the %.*s MCP server", (i32)server.n, server.p);
+        return;
+    }
+    if (first.n <= MCP_BRIEF_BYTES) {
+        buf_puts(out, first);
+        return;
+    }
+    size_t cut = MCP_BRIEF_BYTES;
+    while (cut && first.p[cut] != ' ') cut--;
+    Str kept = cut ? str_trim(str_take(first, cut))
+                   : mcp_trim_utf8(first, MCP_BRIEF_BYTES);
+    buf_puts(out, kept);
+    buf_puts(out, STR("..."));
+}
+
+Str mcp_tool_short_name(Str tool, u16 server) {
+    if (server >= g_mcp.n) return tool;
+    const McpServer *s = &g_mcp.v[server];
+    Str prefix = STR(MCP_TOOL_PREFIX);
+    Str name = {s->name, s->name_n};
+    Str separator = STR(MCP_TOOL_SEPARATOR);
+    if (!str_starts(tool, prefix)) return tool;
+    Str rest = str_drop(tool, prefix.n);
+    if (!str_starts(rest, name)) return tool;
+    rest = str_drop(rest, name.n);
+    if (!str_starts(rest, separator) || rest.n == separator.n) return tool;
+    return str_drop(rest, separator.n);
+}
+
 static b8 mcp_register_tool(McpServer *s, const JVal *tool) {
     Str name = json_str(tool, STR("name"));
     if (!mcp_tool_name_ok(name)) {
@@ -1914,8 +1959,8 @@ static b8 mcp_register_tool(McpServer *s, const JVal *tool) {
     if (!buf_ok(&db)) goto drop;
 
     Buf bb;
-    buf_init(&bb, &g_mcp.mem, s->name_n + 32);
-    buf_putf(&bb, "From the %.*s MCP server", (i32)s->name_n, s->name);
+    buf_init(&bb, &g_mcp.mem, MCP_BRIEF_BYTES + s->name_n + 32);
+    mcp_put_brief(&bb, desc, (Str){s->name, s->name_n});
     if (!buf_ok(&bb)) goto drop;
 
     if (!tools_add_mcp(g_mcp.reg, prefixed, buf_finish(&db), buf_finish(&bb),

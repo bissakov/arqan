@@ -4605,9 +4605,11 @@ enum {
     SET_ASK_TIMEOUT,
     SET_SUBAGENT_MODEL,
     SET_SUBAGENT_TASKS,
-    SET_SUBAGENT_SLICE
+    SET_SUBAGENT_SLICE,
+    SET_HEADING,
+    SET_SERVER
 };
-#define SET_MAX_ROWS (27 + AGENT_MAX_TOOLS)
+#define SET_MAX_ROWS (40 + 2 * AGENT_MAX_MCP_SERVERS + AGENT_MAX_TOOLS)
 
 static Str setting_label(Arena *a, Str label, const char *box) {
     Buf b;
@@ -4917,168 +4919,226 @@ typedef struct {
     TuiMark marks[SET_MAX_ROWS];
     u8 kind[SET_MAX_ROWS];
     size_t tool[SET_MAX_ROWS];
+    u16 server[SET_MAX_ROWS];
     size_t n;
 } SettingsView;
+
+static size_t settings_add(SettingsView *v, u8 kind, TuiCmd row) {
+    if (v->n >= SET_MAX_ROWS) return SET_MAX_ROWS;
+    v->kind[v->n] = kind;
+    v->rows[v->n] = row;
+    return v->n++;
+}
+
+static void settings_heading(SettingsView *v, Str label) {
+    settings_add(v, SET_HEADING, tui_separator(label));
+}
+
+static void settings_choice(SettingsView *v, u8 kind, Str label,
+                            const Str *opts, size_t n, size_t cur) {
+    TuiMark mark;
+    Str value = setting_options(&v->rows_arena, opts, n, cur, &mark);
+    size_t at = settings_add(
+        v, kind, (TuiCmd){setting_value(&v->rows_arena, label), value});
+    if (at < SET_MAX_ROWS) v->marks[at] = mark;
+}
+
+static void settings_text(SettingsView *v, u8 kind, Str label,
+                          const char *value) {
+    settings_add(v, kind,
+                 (TuiCmd){setting_value(&v->rows_arena, label),
+                          str_dup(&v->rows_arena, str_c(value))});
+}
+
+static void settings_tool(SettingsView *v, size_t tool, Str name) {
+    const ToolRegistry *reg = v->ag->tools;
+    size_t at =
+        settings_add(v, SET_TOOL,
+                     (TuiCmd){setting_check(&v->rows_arena,
+                                            !tools_disabled(reg, tool), name),
+                              reg->brief[tool]});
+    if (at < SET_MAX_ROWS) v->tool[at] = tool;
+}
+
+static b8 settings_server_tool(const ToolRegistry *reg, size_t tool,
+                               u16 server) {
+    return reg->source[tool] == TOOL_SRC_MCP && reg->ext[tool] == server
+           && tools_can_disable(reg, tool);
+}
+
+static void settings_server(SettingsView *v, u16 server, Str name) {
+    const ToolRegistry *reg = v->ag->tools;
+    Arena *a = &v->rows_arena;
+    size_t total = 0, on = 0;
+    for (size_t i = 0; i < reg->n; i++) {
+        if (!settings_server_tool(reg, i, server)) continue;
+        total++;
+        if (!tools_disabled(reg, i)) on++;
+    }
+    if (!total) return;
+
+    Buf heading, all, count;
+    buf_init(&heading, a, name.n + 8);
+    buf_putf(&heading, "MCP: %.*s", (i32)name.n, name.p);
+    buf_init(&all, a, name.n + 24);
+    buf_puts(&all, on == total ? STR("[x] ") : on ? STR("[-] ") : STR("[ ] "));
+    buf_putf(&all, "All %.*s tools", (i32)name.n, name.p);
+    buf_init(&count, a, 32);
+    buf_putf(&count, "%zu of %zu on", on, total);
+    b8 labelled = buf_ok(&heading) && buf_ok(&all) && buf_ok(&count);
+    if (labelled) {
+        settings_heading(v, buf_finish(&heading));
+        size_t at = settings_add(
+            v, SET_SERVER, (TuiCmd){buf_finish(&all), buf_finish(&count)});
+        if (at < SET_MAX_ROWS) v->server[at] = server;
+    }
+    for (size_t i = 0; i < reg->n; i++)
+        if (settings_server_tool(reg, i, server))
+            settings_tool(v, i,
+                          labelled ? mcp_tool_short_name(reg->name[i], server)
+                                   : reg->name[i]);
+}
+
+static void settings_tools(SettingsView *v) {
+    const ToolRegistry *reg = v->ag->tools;
+    settings_heading(v, STR("Built-in tools"));
+    for (size_t i = 0; i < reg->n; i++)
+        if (reg->source[i] == TOOL_SRC_BUILTIN && tools_can_disable(reg, i))
+            settings_tool(v, i, reg->name[i]);
+
+    McpInfo info[AGENT_MAX_MCP_SERVERS];
+    size_t servers = mcp_list(info, AGENT_MAX_MCP_SERVERS);
+    for (size_t s = 0; s < servers; s++)
+        settings_server(v, (u16)s, info[s].name);
+
+    b8 headed = false;
+    for (size_t i = 0; i < reg->n; i++) {
+        if (reg->source[i] != TOOL_SRC_MCP || reg->ext[i] < servers
+            || !tools_can_disable(reg, i))
+            continue;
+        if (!headed) settings_heading(v, STR("MCP resources"));
+        headed = true;
+        settings_tool(v, i, reg->name[i]);
+    }
+}
 
 static size_t settings_build(void *ud) {
     SettingsView *v = ud;
     Agent *ag = v->ag;
     Config *cfg = ag->cfg;
-    ToolRegistry *reg = ag->tools;
-    Arena *rows_arena = &v->rows_arena;
-    arena_reset(rows_arena);
-    TuiCmd *rows = v->rows;
-    TuiMark *marks = v->marks;
-    u8 *kind = v->kind;
-    size_t n = 0;
-    memset(marks, 0, sizeof v->marks);
+    Arena *a = &v->rows_arena;
+    arena_reset(a);
+    v->n = 0;
+    memset(v->marks, 0, sizeof v->marks);
 
-    kind[n] = SET_VERBOSE;
-    rows[n++] = (TuiCmd){
-        setting_check(rows_arena, render_verbose(), STR("Verbose tool output")),
-        STR("Every line a tool printed, untruncated")};
-    kind[n] = SET_RAW;
-    rows[n++] =
-        (TuiCmd){setting_check(rows_arena, md_raw(), STR("Display raw")),
-                 md_raw() ? STR("No Markdown or syntax highlighting")
-                          : STR("Markdown and syntax highlighting")};
-    kind[n] = SET_STREAM;
-    rows[n++] =
-        (TuiCmd){setting_check(rows_arena, cfg->stream, STR("Stream replies")),
-                 STR("Paint a reply as it arrives, not once it is whole")};
-    kind[n] = SET_IGNORED;
-    rows[n++] = (TuiCmd){
-        setting_check(rows_arena, tui_show_ignored(), STR("Ignored files")),
-        STR("Offer what .gitignore and .ignore exclude")};
-    kind[n] = SET_TELEMETRY;
-    rows[n++] =
-        (TuiCmd){setting_check(rows_arena, telemetry_on(), STR("Telemetry")),
-                 STR("An anonymized debug log, for a bug report")};
-    kind[n] = SET_SHOW_INSTRUCTIONS;
-    rows[n++] = (TuiCmd){
-        setting_check(rows_arena, ag->show_instructions,
-                      STR("Show instructions")),
-        STR("Reveal the active system and project instructions in the transcript")};
-    kind[n] = SET_AUTO_TITLE;
-    rows[n++] = (TuiCmd){
-        setting_check(rows_arena, cfg->auto_title, STR("Name sessions")),
-        STR("Name a session after its first turn, with a small model configured")};
-    kind[n] = SET_RESUME_LAST;
-    rows[n++] = (TuiCmd){
-        setting_check(rows_arena, cfg->resume_last, STR("Resume last session")),
-        STR("Start in this directory's newest session instead of the welcome screen")};
-    kind[n] = SET_SUBAGENTS;
-    rows[n++] = (TuiCmd){
-        setting_check(rows_arena, cfg->subagents, STR("Subagents")),
-        STR("Offer the task tool, which delegates a read-only investigation")};
-    kind[n] = SET_ASK_TIMEOUT_NOTE;
-    rows[n++] =
-        (TuiCmd){setting_check(rows_arena, cfg->ask_timeout_note,
-                               STR("Flag auto-answers")),
-                 STR("Tell the model when a timeout picked the answer")};
-
-    for (size_t i = 0; i < reg->n && n + 12 < SET_MAX_ROWS; i++) {
-        if (!tools_can_disable(reg, i)) continue;
-        kind[n] = SET_TOOL;
-        v->tool[n] = i;
-        rows[n++] = (TuiCmd){
-            setting_check(rows_arena, !tools_disabled(reg, i), reg->name[i]),
-            reg->brief[i]};
-    }
-
+    settings_heading(v, STR("Display"));
+    settings_add(
+        v, SET_VERBOSE,
+        (TuiCmd){setting_check(a, render_verbose(), STR("Verbose tool output")),
+                 STR("Every line a tool printed, untruncated")});
+    settings_add(v, SET_RAW,
+                 (TuiCmd){setting_check(a, md_raw(), STR("Display raw")),
+                          md_raw() ? STR("No Markdown or syntax highlighting")
+                                   : STR("Markdown and syntax highlighting")});
+    settings_add(
+        v, SET_IGNORED,
+        (TuiCmd){setting_check(a, tui_show_ignored(), STR("Ignored files")),
+                 STR("Offer what .gitignore and .ignore exclude")});
+    settings_add(
+        v, SET_SHOW_INSTRUCTIONS,
+        (TuiCmd){
+            setting_check(a, ag->show_instructions, STR("Show instructions")),
+            STR("Reveal the active system and project instructions in the transcript")});
     const Str wrap_opts[2] = {STR("Word"), STR("Justified")};
-    kind[n] = SET_WRAP;
-    rows[n] = (TuiCmd){setting_value(rows_arena, STR("Text wrap")),
-                       setting_options(rows_arena, wrap_opts, 2,
-                                       tui_justify() ? 1 : 0, &marks[n])};
-    n++;
+    settings_choice(v, SET_WRAP, STR("Text wrap"), wrap_opts, 2,
+                    tui_justify() ? 1 : 0);
+
+    settings_heading(v, STR("Conversation"));
+    settings_add(
+        v, SET_STREAM,
+        (TuiCmd){setting_check(a, cfg->stream, STR("Stream replies")),
+                 STR("Paint a reply as it arrives, not once it is whole")});
+    settings_add(
+        v, SET_AUTO_TITLE,
+        (TuiCmd){
+            setting_check(a, cfg->auto_title, STR("Name sessions")),
+            STR("Name a session after its first turn, with a small model configured")});
+    settings_add(
+        v, SET_RESUME_LAST,
+        (TuiCmd){
+            setting_check(a, cfg->resume_last, STR("Resume last session")),
+            STR("Start in this directory's newest session instead of the welcome screen")});
     const Str mode_opts[2] = {STR("Build"), STR("Plan")};
-    kind[n] = SET_MODE;
-    rows[n] =
-        (TuiCmd){setting_value(rows_arena, STR("Mode")),
-                 setting_options(rows_arena, mode_opts, 2,
-                                 cfg->mode == MODE_PLAN ? 1 : 0, &marks[n])};
-    n++;
+    settings_choice(v, SET_MODE, STR("Mode"), mode_opts, 2,
+                    cfg->mode == MODE_PLAN ? 1 : 0);
     const Str permission_opts[2] = {STR("Ask"), STR("Free")};
-    kind[n] = SET_PERMISSIONS;
-    rows[n] =
-        (TuiCmd){setting_value(rows_arena, STR("Permissions")),
-                 setting_options(rows_arena, permission_opts, 2,
-                                 cfg->permissions == PERMISSION_FREE ? 1 : 0,
-                                 &marks[n])};
-    n++;
+    settings_choice(v, SET_PERMISSIONS, STR("Permissions"), permission_opts, 2,
+                    cfg->permissions == PERMISSION_FREE ? 1 : 0);
     char tokens[16];
     snprintf(tokens, sizeof tokens, "%d", cfg->max_tokens);
-    kind[n] = SET_MAX_TOKENS;
-    rows[n++] = (TuiCmd){setting_value(rows_arena, STR("Max tokens")),
-                         str_dup(rows_arena, str_c(tokens))};
+    settings_text(v, SET_MAX_TOKENS, STR("Max tokens"), tokens);
+    if (cfg->reasoning_efforts.n) {
+        Str opt[SET_MAX_OPTIONS];
+        size_t opts =
+            list_options(cfg->reasoning_efforts, opt, SET_MAX_OPTIONS);
+        settings_choice(v, SET_EFFORT, STR("Reasoning effort"), opt, opts,
+                        list_at(opt, opts, cfg->reasoning_effort));
+    }
 
+    settings_heading(v, STR("Context"));
     const Str compact_opts[3] = {STR("Off"), STR("Manual"), STR("Auto")};
-    kind[n] = SET_COMPACT;
-    rows[n] = (TuiCmd){setting_value(rows_arena, STR("Compact context")),
-                       setting_options(rows_arena, compact_opts, 3,
-                                       (size_t)cfg->compact, &marks[n])};
-    n++;
+    settings_choice(v, SET_COMPACT, STR("Compact context"), compact_opts, 3,
+                    (size_t)cfg->compact);
     char at[32];
     if (cfg->context_window)
         snprintf(at, sizeof at, "%u%%", cfg->compact_at);
     else
         snprintf(at, sizeof at, "%u%% (no window set)", cfg->compact_at);
-    kind[n] = SET_COMPACT_AT;
-    rows[n++] = (TuiCmd){setting_value(rows_arena, STR("Compact at")),
-                         str_dup(rows_arena, str_c(at))};
+    settings_text(v, SET_COMPACT_AT, STR("Compact at"), at);
     const Str compact_model_opts[2] = {STR("Main"), STR("Small")};
-    kind[n] = SET_COMPACT_MODEL;
-    rows[n] = (TuiCmd){setting_value(rows_arena, STR("Compact with")),
-                       setting_options(rows_arena, compact_model_opts, 2,
-                                       cfg->compact_small ? 1 : 0, &marks[n])};
-    n++;
+    settings_choice(v, SET_COMPACT_MODEL, STR("Compact with"),
+                    compact_model_opts, 2, cfg->compact_small ? 1 : 0);
     const Str guard_opts[3] = {STR("Stop"), STR("Warn"), STR("Off")};
-    kind[n] = SET_CACHE_GUARD;
-    rows[n] = (TuiCmd){setting_value(rows_arena, STR("Cache guard")),
-                       setting_options(rows_arena, guard_opts, 3,
-                                       (size_t)cfg->cache_guard, &marks[n])};
-    n++;
+    settings_choice(v, SET_CACHE_GUARD, STR("Cache guard"), guard_opts, 3,
+                    (size_t)cfg->cache_guard);
+
+    settings_heading(v, STR("Questions"));
+    settings_add(
+        v, SET_ASK_TIMEOUT_NOTE,
+        (TuiCmd){
+            setting_check(a, cfg->ask_timeout_note, STR("Flag auto-answers")),
+            STR("Tell the model when a timeout picked the answer")});
+    char ask_wait[32];
+    ask_wait_text(cfg->ask_timeout_ms, ask_wait, sizeof ask_wait);
+    settings_text(v, SET_ASK_TIMEOUT, STR("Auto-answer after"), ask_wait);
+
+    settings_heading(v, STR("Delegation"));
+    settings_add(
+        v, SET_SUBAGENTS,
+        (TuiCmd){
+            setting_check(a, cfg->subagents, STR("Subagents")),
+            STR("Offer the task tool, which delegates a read-only investigation")});
     const Str subagent_model_opts[2] = {STR("Main"), STR("Small")};
-    kind[n] = SET_SUBAGENT_MODEL;
-    rows[n] = (TuiCmd){setting_value(rows_arena, STR("Delegate with")),
-                       setting_options(rows_arena, subagent_model_opts, 2,
-                                       cfg->subagent_small ? 1 : 0, &marks[n])};
-    n++;
+    settings_choice(v, SET_SUBAGENT_MODEL, STR("Delegate with"),
+                    subagent_model_opts, 2, cfg->subagent_small ? 1 : 0);
     char tasks[16];
     snprintf(tasks, sizeof tasks, "%d task%s", cfg->subagent_tasks,
              cfg->subagent_tasks == 1 ? "" : "s");
-    kind[n] = SET_SUBAGENT_TASKS;
-    rows[n++] = (TuiCmd){setting_value(rows_arena, STR("Delegate limit")),
-                         str_dup(rows_arena, str_c(tasks))};
+    settings_text(v, SET_SUBAGENT_TASKS, STR("Delegate limit"), tasks);
     char slice[32];
     if (cfg->subagent_slice_ms > 0)
         snprintf(slice, sizeof slice, "%ds", cfg->subagent_slice_ms / 1000);
     else
         snprintf(slice, sizeof slice, "no limit");
-    kind[n] = SET_SUBAGENT_SLICE;
-    rows[n++] = (TuiCmd){setting_value(rows_arena, STR("Delegate slice")),
-                         str_dup(rows_arena, str_c(slice))};
-    char ask_wait[32];
-    ask_wait_text(cfg->ask_timeout_ms, ask_wait, sizeof ask_wait);
-    kind[n] = SET_ASK_TIMEOUT;
-    rows[n++] = (TuiCmd){setting_value(rows_arena, STR("Auto-answer after")),
-                         str_dup(rows_arena, str_c(ask_wait))};
+    settings_text(v, SET_SUBAGENT_SLICE, STR("Delegate slice"), slice);
 
-    Str opt[SET_MAX_OPTIONS];
-    if (cfg->reasoning_efforts.n && n < SET_MAX_ROWS) {
-        size_t opts =
-            list_options(cfg->reasoning_efforts, opt, SET_MAX_OPTIONS);
-        kind[n] = SET_EFFORT;
-        rows[n] =
-            (TuiCmd){setting_value(rows_arena, STR("Reasoning effort")),
-                     setting_options(rows_arena, opt, opts,
-                                     list_at(opt, opts, cfg->reasoning_effort),
-                                     &marks[n])};
-        n++;
-    }
-    v->n = n;
-    return n;
+    settings_heading(v, STR("Privacy"));
+    settings_add(v, SET_TELEMETRY,
+                 (TuiCmd){setting_check(a, telemetry_on(), STR("Telemetry")),
+                          STR("An anonymized debug log, for a bug report")});
+
+    settings_tools(v);
+    return v->n;
 }
 
 static void rerender_or_defer(Agent *ag) {
@@ -5107,6 +5167,7 @@ static void reflow_transcript(void *ud) {
 static b8 setting_shapes_request(u8 kind) {
     switch (kind) {
         case SET_TOOL:
+        case SET_SERVER:
         case SET_MODE:
         case SET_STREAM:
         case SET_MAX_TOKENS:
@@ -5125,6 +5186,20 @@ static void settings_apply(SettingsView *v, size_t row, i32 delta) {
         case SET_TOOL: {
             size_t t = v->tool[row];
             tools_set_disabled(ag->tools, t, !tools_disabled(ag->tools, t));
+            remember_tools(ag->tools, scratch);
+            cache_guard_cause(&g_cache, CACHE_CAUSE_TOOLS, 0);
+            break;
+        }
+        case SET_SERVER: {
+            u16 server = v->server[row];
+            b8 all_on = true;
+            for (size_t i = 0; i < ag->tools->n; i++)
+                if (settings_server_tool(ag->tools, i, server)
+                    && tools_disabled(ag->tools, i))
+                    all_on = false;
+            for (size_t i = 0; i < ag->tools->n; i++)
+                if (settings_server_tool(ag->tools, i, server))
+                    tools_set_disabled(ag->tools, i, all_on);
             remember_tools(ag->tools, scratch);
             cache_guard_cause(&g_cache, CACHE_CAUSE_TOOLS, 0);
             break;

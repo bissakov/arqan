@@ -452,7 +452,7 @@ class Session:
 
     def settings_select(self, label: str) -> "Session":
         """Move the selection onto the row holding `label`."""
-        for _ in range(32):
+        for _ in range(96):
             if label in self.popup_selected():
                 return self
             self.key("down").sync()
@@ -495,7 +495,9 @@ class Session:
             lambda t: t.contains(want + label), f"{label} to read {want!r}"
         )
         self.key("esc")
-        return self.wait_gone("Verbose tool output")
+        return self.wait_for(
+            lambda t: self.status_kind() != "settings", "the settings to close"
+        )
 
     def wait_turn_done(self, timeout: float = 30.0) -> "Session":
         """Wait for the agent loop to go back to idle.

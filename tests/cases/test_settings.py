@@ -2,7 +2,45 @@
 
 import re
 
+from .test_mcp import write_mcp
 from .test_provider import select_provider, write_provider
+
+HEADINGS = ("Display", "Conversation", "Context", "Questions", "Delegation",
+            "Privacy", "Built-in tools", "MCP resources")
+
+
+def is_heading(line):
+    text = line.strip()
+    return text in HEADINGS or text.startswith("MCP: ")
+
+
+def section_of(s, label):
+    """The heading above the screen line that holds `label`."""
+    lines = s.term.lines()
+    at = next((i for i, l in enumerate(lines) if label in l), -1)
+    assert at >= 0, f"no line holding {label!r}\n{s.text()}"
+    for line in reversed(lines[:at]):
+        if is_heading(line):
+            return line.strip()
+    raise AssertionError(f"no heading above {label!r}\n{s.text()}")
+
+
+def column(s, needle):
+    for line in s.term.lines():
+        if needle in line:
+            return line.index(needle)
+    raise AssertionError(f"no line holding {needle!r}\n{s.text()}")
+
+
+def mcp_session(ctx, mode="ok"):
+    """A session whose first turn has started the fake demo server."""
+    write_mcp(ctx, mode=mode)
+    ctx.scenario("text=zebra")
+    s = ctx.spawn(ARQAN_MCP="on")
+    s.submit("hello")
+    s.wait_text("zebra")
+    s.wait_turn_done()
+    return s
 
 
 def test_settings_lists_the_toggles_and_the_values(ctx):
@@ -10,34 +48,145 @@ def test_settings_lists_the_toggles_and_the_values(ctx):
     s = ctx.spawn()
     s.open_settings()
     text = s.text()
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    search = next(i for i, l in enumerate(lines) if l.startswith("search:"))
+    assert lines[search + 1] == "Display", text
     for row in ("[ ] Verbose tool output", "[ ] Display raw",
-                "[x] Stream replies", "[ ] Ignored files", "[ ] Telemetry"):
+                "[x] Stream replies", "[ ] Ignored files"):
         assert row in text, text
     assert "Markdown and syntax highlighting" in text, text
     assert "Space or Left/Right changes the selected row" in text, text
     ctx.check_screen(s)
     # More rows than the popup holds: the last is reached by moving down.
-    s.settings_select("Max tokens")
+    s.settings_select("write")
     text = s.text()
-    assert "Max tokens" in text and "Text wrap" in text, text
+    assert "[x] write" in text and "Built-in tools" in text, text
+    assert "Verbose tool output" not in text, text
+    assert "[ ] Telemetry" in text, text
+
+
+def test_the_rows_are_grouped_under_headings(ctx):
+    """Related rows sit together, and the tools come after the settings."""
+    s = ctx.spawn()
+    s.open_settings()
+    for label, heading in (
+        ("Verbose tool output", "Display"),
+        ("Text wrap", "Display"),
+        ("Stream replies", "Conversation"),
+        ("Max tokens", "Conversation"),
+        ("Compact at", "Context"),
+        ("Auto-answer after", "Questions"),
+        ("Subagents", "Delegation"),
+        ("Delegate limit", "Delegation"),
+        ("Telemetry", "Privacy"),
+        ("bash", "Built-in tools"),
+    ):
+        s.settings_select(label)
+        assert section_of(s, label) == heading, (label, s.text())
 
 
 def test_the_checkboxes_come_before_the_option_rows(ctx):
-    """One kind of answer at a time: every box, then every set of options."""
+    """In each section, one kind of answer at a time: boxes, then options."""
     s = ctx.spawn()
     s.open_settings()
     order = []
-    for _ in range(24):
+    for _ in range(64):
         row = s.popup_selected()
-        if order and row == order[0]:
+        if order and row == order[0][1]:
             break            # the selection wrapped: the list is one pass
-        if row and (not order or row != order[-1]):
-            order.append(row)
+        if row and (not order or row != order[-1][1]):
+            label = re.split(r"\s{2,}", row.removeprefix("\u203a ").strip())[0]
+            order.append((section_of(s, label), row))
         s.key("down").sync()
-    boxes = [i for i, row in enumerate(order) if "[" in row]
-    values = [i for i, row in enumerate(order) if "[" not in row]
-    assert boxes and values, order
-    assert max(boxes) < min(values), order
+    sections = {heading for heading, _ in order}
+    assert {"Display", "Conversation", "Built-in tools"} <= sections, order
+    for heading in sections:
+        rows = [row for h, row in order if h == heading]
+        boxes = [i for i, row in enumerate(rows) if "[" in row]
+        values = [i for i, row in enumerate(rows) if "[" not in row]
+        if boxes and values:
+            assert max(boxes) < min(values), (heading, rows)
+
+
+def test_a_search_matches_a_heading(ctx):
+    """Typing a section's name lists the rows under it."""
+    s = ctx.spawn()
+    s.open_settings()
+    s.type("delegation").sync()
+    s.wait_text("search: delegation")
+    text = s.text()
+    assert "[x] Subagents" in text and "Delegate limit" in text, text
+    assert "Verbose tool output" not in text, text
+
+
+def test_mcp_tools_sit_under_their_server_by_short_name(ctx):
+    """The heading names the server, so a row names only the tool."""
+    s = mcp_session(ctx)
+    s.open_settings().settings_select("echo")
+    row = s.popup_selected()
+    assert "[x] echo" in row and "Echo the text back." in row, row
+    assert section_of(s, "[x] echo") == "MCP: demo", s.text()
+    assert "mcp__demo__" not in s.text(), s.text()
+    assert "From the demo MCP server" not in s.text(), s.text()
+
+
+def test_a_search_for_a_server_lists_its_tools(ctx):
+    s = mcp_session(ctx)
+    s.open_settings()
+    s.type("demo").sync()
+    s.wait_text("search: demo")
+    text = s.text()
+    assert "[x] echo" in text and "[x] boom" in text, text
+    assert "Verbose tool output" not in text, text
+
+
+def test_the_server_row_switches_every_tool_of_it(ctx):
+    """One row turns a whole server off, and shows when only some are on."""
+    s = mcp_session(ctx)
+    s.open_settings().settings_select("All demo tools")
+    row = s.popup_selected()
+    assert "[x] All demo tools" in row and "5 of 5 on" in row, row
+    s.key("space").sync()
+    s.wait_text("[ ] All demo tools")
+    assert "0 of 5 on" in s.text(), s.text()
+    s.settings_select("slow")
+    assert "[ ] echo" in s.text() and "[ ] slow" in s.text(), s.text()
+    s.key("esc").sync()
+    s.wait_status("ready")
+
+    ctx.scenario("text=fine")
+    s.submit("again")
+    s.wait_text("fine")
+    s.wait_turn_done()
+    names = [t["function"]["name"] for t in ctx.mock.requests[-1]["tools"]]
+    assert not [n for n in names if n.startswith("mcp__demo__")], names
+    state = ctx.state_file().read_text()
+    assert "mcp__demo__echo" in state and "mcp__demo__slow" in state, state
+
+    s.open_settings().settings_select("echo")
+    s.key("space").sync()
+    s.wait_text("[x] echo")
+    text = s.text()
+    assert "[-] All demo tools" in text and "1 of 5 on" in text, text
+    s.settings_select("All demo tools")
+    s.key("space").sync()
+    s.wait_text("[x] All demo tools")
+    s.settings_select("slow")
+    assert "[x] echo" in s.text() and "[x] slow" in s.text(), s.text()
+
+
+def test_a_long_tool_name_widens_only_its_own_section(ctx):
+    """The name column is as wide as the widest name under its heading."""
+    s = mcp_session(ctx, mode="long-name")
+    s.open_settings()
+    left = column(s, "[ ] Verbose tool output")
+    desc = column(s, "Every line a tool printed")
+    assert desc - left < len("[x] list_pull_request_comments"), s.text()
+    s.settings_select("list_pull_request_comments")
+    row = s.popup_selected()
+    assert "[x] list_pull_request_comments" in row, s.text()
+    assert "List the comments on a pull request." in s.text(), s.text()
+    assert "Each comment" not in s.text(), s.text()
 
 
 def test_an_option_row_lists_its_options_and_marks_the_live_one(ctx):

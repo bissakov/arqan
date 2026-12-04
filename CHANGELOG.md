@@ -11,6 +11,16 @@
 - `job` with `action` set to `wait` and no id waits for whichever job ends
   first.
 
+### Changed
+
+- `/settings` groups its rows under headings, with the tools last. Searching
+  for a heading lists the rows under it.
+- `/settings` lists each MCP server's tools under the server's name, without
+  the `mcp__<server>__` prefix, and shows the first sentence of each tool's
+  description. One row turns all of a server's tools on or off.
+- In `/settings` and `/keys`, a long name widens only the rows under its own
+  heading.
+
 ### Removed
 
 - Thinking budgets. Reasoning is set by effort levels only. `/model` no
