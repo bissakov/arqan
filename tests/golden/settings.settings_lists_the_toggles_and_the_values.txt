@@ -7,17 +7,17 @@
 |
 |
 |    search:  · Space or Left/Right changes the selected row · Esc closes
+|    Display
 |  › [ ] Verbose tool output  Every line a tool printed, untruncated
 |    [ ] Display raw          Markdown and syntax highlighting
-|    [x] Stream replies       Paint a reply as it arrives, not once it is whole
 |    [ ] Ignored files        Offer what .gitignore and .ignore exclude
-|    [ ] Telemetry            An anonymized debug log, for a bug report
 |    [ ] Show instructions    Reveal the active system and project instructions
 |                             in the transcript
+|        Text wrap            Word  Justified
+|    Conversation
+|    [x] Stream replies       Paint a reply as it arrives, not once it is whole
 |    [x] Name sessions        Name a session after its first turn, with a small
 |                             model configured
-|    [ ] Resume last session  Start in this directory's newest session
-|                             instead of the welcome screen
 |
 |  › Message arqan...
 |

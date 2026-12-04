@@ -144,7 +144,7 @@ def test_read_image_disabled_tool(ctx):
     (ctx.work / "shot.png").write_bytes(png(4, 3))
     ctx.scenario('tool=read:{"path":"shot.png"},final_text=inspected')
     s = ctx.spawn()
-    s.open_settings().settings_select("read")
+    s.open_settings().settings_select("[x] read")
     s.key("space").sync()
     s.wait_text("[ ] read")
     s.key("esc").sync()

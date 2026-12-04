@@ -235,6 +235,15 @@ def tools_for(mode):
         return GOOD_TOOLS + [LINKED_TOOL]
     if mode == "invalid-headers":
         return INVALID_HEADER_TOOLS
+    if mode == "long-name":
+        return GOOD_TOOLS + [
+            {
+                "name": "list_pull_request_comments",
+                "description": "List the comments on a pull request. Each "
+                "comment comes with its author and date.",
+                "inputSchema": {"type": "object", "properties": {}},
+            }
+        ]
     if mode == "flood":
         return [
             {
@@ -505,6 +514,7 @@ def main():
             "die-on-call",
             "links",
             "ping-first",
+            "long-name",
         ],
     )
     ap.add_argument("--log", default=None)

@@ -2146,17 +2146,29 @@ size_t tui_text_fit(Str s, size_t cells, size_t *used) {
     return b;
 }
 
-static size_t popup_name_cells(size_t body_cols) {
+typedef struct {
+    size_t lo, hi, cells;
+} PopupSection;
+
+static b8 popup_row_is_separator(size_t i) {
+    return popup_separator(&popup_items()[g_tui.comp_idx[i]]);
+}
+
+static size_t popup_name_cells(PopupSection *sec, size_t i, size_t body_cols) {
+    if (i >= sec->lo && i < sec->hi) return sec->cells;
+    if (i >= g_tui.comp_n || popup_row_is_separator(i)) return sec->cells;
+    size_t lo = i, hi = i;
+    while (lo && !popup_row_is_separator(lo - 1)) lo--;
+    while (hi < g_tui.comp_n && !popup_row_is_separator(hi)) hi++;
     size_t widest = 0;
-    for (size_t i = 0; i < g_tui.comp_n; i++) {
-        const TuiCmd *cmd = &popup_items()[g_tui.comp_idx[i]];
-        if (popup_separator(cmd)) continue;
-        size_t cells = tui_text_cells(cmd->name);
+    for (size_t r = lo; r < hi; r++) {
+        size_t cells = tui_text_cells(popup_items()[g_tui.comp_idx[r]].name);
         if (cells > widest) widest = cells;
     }
     widest += 4;
     size_t cap = body_cols / 2;
-    return widest < cap ? widest : cap;
+    *sec = (PopupSection){lo, hi, widest < cap ? widest : cap};
+    return sec->cells;
 }
 
 static size_t popup_entry_rows(const TuiCmd *cmd, size_t body_cols,
@@ -2181,11 +2193,12 @@ static size_t popup_entry_rows(const TuiCmd *cmd, size_t body_cols,
 
 
 static size_t popup_visual_rows(size_t body_cols, size_t cap) {
-    size_t name_cells = popup_name_cells(body_cols);
+    PopupSection sec = {0};
     size_t rows = 0;
     for (size_t i = 0; i < g_tui.comp_n && rows < cap; i++) {
         const TuiCmd *cmd = &popup_items()[g_tui.comp_idx[i]];
-        rows += popup_entry_rows(cmd, body_cols, name_cells, cap - rows);
+        rows += popup_entry_rows(
+            cmd, body_cols, popup_name_cells(&sec, i, body_cols), cap - rows);
     }
     return rows;
 }
@@ -2873,16 +2886,18 @@ static void update_activity_row(size_t screen_row, size_t screen_col,
 static void paint_completions(size_t top_row, size_t rows, size_t screen_col,
                               size_t screen_cols, size_t body_cols, b8 force) {
     if (!rows) return;
-    size_t name_cells = popup_name_cells(body_cols);
+    PopupSection sec = {0};
 
     size_t first = g_tui.comp_sel;
-    size_t need = popup_entry_rows(&popup_items()[g_tui.comp_idx[first]],
-                                   body_cols, name_cells, rows);
+    size_t need =
+        popup_entry_rows(&popup_items()[g_tui.comp_idx[first]], body_cols,
+                         popup_name_cells(&sec, first, body_cols), rows);
     while (first) {
         const TuiCmd *prev = &popup_items()[g_tui.comp_idx[first - 1]];
         size_t room = rows - need;
-        size_t prev_rows =
-            popup_entry_rows(prev, body_cols, name_cells, room + 1);
+        size_t prev_rows = popup_entry_rows(
+            prev, body_cols, popup_name_cells(&sec, first - 1, body_cols),
+            room + 1);
         if (prev_rows > room) break;
         need += prev_rows;
         first--;
@@ -2892,6 +2907,7 @@ static void paint_completions(size_t top_row, size_t rows, size_t screen_col,
     for (size_t i = first; i < g_tui.comp_n && painted < rows; i++) {
         size_t at = g_tui.comp_idx[i];
         const TuiCmd *cmd = &popup_items()[at];
+        size_t name_cells = popup_name_cells(&sec, i, body_cols);
         if (popup_separator(cmd)) {
             update_popup_row(top_row + painted, cmd->name, (Str){0},
                              (TuiMark){0}, false, true, true, name_cells,
@@ -2932,7 +2948,7 @@ static void paint_completions(size_t top_row, size_t rows, size_t screen_col,
 
     while (painted < rows) {
         update_popup_row(top_row + painted, (Str){0}, (Str){0}, (TuiMark){0},
-                         false, false, false, name_cells, screen_col,
+                         false, false, false, sec.cells, screen_col,
                          screen_cols, body_cols, force);
         painted++;
     }
@@ -5676,11 +5692,17 @@ void tui_set_aliases(const TuiAlias *aliases, size_t n) {
 
 static void pick_filter(Str query, b8 fuzzy) {
     g_tui.comp_n = 0;
+    Str heading = {0};
     for (size_t i = 0; i < g_tui.cmd_n && g_tui.comp_n < AGENT_MAX_POPUP; i++) {
-        if (popup_separator(&g_tui.cmds[i]) && query.n) continue;
-        if (fuzzy ? str_fuzzy_ci(g_tui.cmds[i].name, query)
-                  : str_contains_ci(g_tui.cmds[i].name, query))
-            g_tui.comp_idx[g_tui.comp_n++] = (u16)i;
+        const TuiCmd *cmd = &g_tui.cmds[i];
+        if (popup_separator(cmd)) {
+            heading = cmd->name;
+            if (query.n) continue;
+        }
+        b8 hit = fuzzy ? str_fuzzy_ci(cmd->name, query)
+                             || (query.n && str_contains_ci(heading, query))
+                       : str_contains_ci(cmd->name, query);
+        if (hit) g_tui.comp_idx[g_tui.comp_n++] = (u16)i;
     }
 
     g_tui.comp_sel = g_tui.pick_end && g_tui.comp_n ? g_tui.comp_n - 1 : 0;

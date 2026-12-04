@@ -1352,6 +1352,7 @@ b8 mcp_call(u16 server, Str tool, Str args, Arena *scratch, Buf *out, char *err,
 
 size_t mcp_list(McpInfo *out, size_t max);
 Str mcp_status_name(McpStatus s);
+Str mcp_tool_short_name(Str tool, u16 server);
 
 typedef enum {
     MCP_DO_APPROVE,

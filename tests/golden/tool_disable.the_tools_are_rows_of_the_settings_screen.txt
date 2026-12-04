@@ -7,17 +7,17 @@
 |
 |
 |    search:  · Space or Left/Right changes the selected row · Esc closes
-|    [x] Subagents            Offer the task tool, which delegates a
-|                             read-only investigation
-|    [x] Flag auto-answers    Tell the model when a timeout picked the answer
-|    [x] read                 Read a page of a file
-|    [x] internet_search      Search the public web
-|    [x] page_fetch           Fetch a public web page
-|    [x] bash                 Run a shell command
-|    [x] batch                Run tools in order
-|    [x] job                  Follow a background command
-|    [x] patch                Change files with a diff
-|  › [x] write                Write a file whole
+|    Privacy
+|    [ ] Telemetry  An anonymized debug log, for a bug report
+|    Built-in tools
+|    [x] read             Read a page of a file
+|    [x] internet_search  Search the public web
+|    [x] page_fetch       Fetch a public web page
+|    [x] bash             Run a shell command
+|    [x] batch            Run tools in order
+|    [x] job              Follow a background command
+|    [x] patch            Change files with a diff
+|  › [x] write            Write a file whole
 |
 |  › Message arqan...
 |
