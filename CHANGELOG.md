@@ -2,22 +2,26 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-04
+
 ### Added
 
 - Alt-T and Alt-Shift-T, or `/reasoning next` and `/reasoning prev`, step
   the model's reasoning level forward and back through its efforts and
   off, or through its thinking budgets when it uses those. The level is
-  saved, as a change in `/settings` is.
+  saved, as a change in `/settings` is. ([`be37f74`])
 - Alt-M and Alt-Shift-M, or `/model next` and `/model prev`, switch to the
   next or previous favorite model. Favorites of a disabled provider are
   skipped. On macOS, the Alt keys need the terminal's Option as Meta
-  setting.
+  setting. ([`be37f74`])
 - An "Auto-answer after" row in `/settings` sets how long a question with a
   recommended answer waits before it takes that answer: off, or 1, 2, 3, 5,
   10, 15, 30 or 60 minutes. The choice is remembered as `ask_timeout_ms`.
+  ([`e6b7e4e`])
 - `ask_timeout_note = false`, or the "Flag auto-answers" row in `/settings`,
   drops the note that tells the model a timeout picked the answer to a
   question. The note is on by default. A project config file may not set it.
+  ([`05f8249`])
 - `read` opens PDF files and returns the text of their pages, with a
   `--- page N of M ---` line before each, and pages through it with
   `offset` and `limit` like a text file. The text comes from arqan's own
@@ -27,7 +31,7 @@
   refuses a PDF that needs a password or uses AES-256, and says when a
   page has no text, as with a scanned page. A glyph whose font gives no
   clue to its text shows as U+FFFD, and the result says how many there
-  are.
+  are. ([`0628f36`])
 - A `code_search` tool searches code by its syntax with
   [ast-grep](https://ast-grep.github.io), and is offered only when
   `ast-grep` is on `PATH`. `outline` lists what a file or directory defines,
@@ -40,129 +44,134 @@
   without a word, over 3 MB and 200,000 lines or not UTF-8, is named in
   the result. It is read-only, so it runs without approval, in plan mode
   and in subagents. A project's `sgconfig.yml` is ignored and custom
-  grammars are never loaded.
+  grammars are never loaded. ([`b513812`])
 - `ast-grep run`, `scan` and `outline` run through `bash` without approval
   when they cannot write: no `-U`, no interactive mode, and
-  `--custom-languages` absent or `ignore`.
+  `--custom-languages` absent or `ignore`. ([`b513812`])
 - `page_fetch` asks for Markdown first, so a server that offers it, as
   many documentation hosts do, sends Markdown instead of HTML. The first
   `# ` heading is the page title. Search engines still get the HTML
-  `Accept` header.
+  `Accept` header. ([`b62d517`])
 - `page_fetch` takes a `query` of words or quoted phrases. Instead of the
   top of the page, it returns the passages that best match the query, each
   with its line range and heading, and an outline of the page's headings.
   The rest of the page stays in the spill file. A page without `query`
-  now says which lines it shows, as `Lines a-b of N`.
+  now says which lines it shows, as `Lines a-b of N`. ([`b62d517`])
 - `internet_search` takes `read`, from 0 to 3. It fetches that many of the
   top results at the same time and, after the results, quotes the passages
   of each page that best match the search query. A page that cannot be
   read gets one line saying why and does not fail the search. A later
   `page_fetch` of a page read this way uses the copy already fetched.
+  ([`b62d517`])
 - Approximate syntax highlighting for GLSL shaders. `.glsl`, `.vert`,
   `.frag`, `.comp`, `.geom`, `.tesc`, `.tese`, `.task`, `.mesh` and the ray
   tracing stages `.rgen`, `.rchit`, `.rmiss`, `.rahit`, `.rint` and `.rcall`,
   and code fences marked `glsl`, use the C highlighter. Comments, numbers,
   `#version`, types such as `vec3` and function calls get colours; GLSL
-  words such as `in`, `out` and `uniform` stay plain.
-- Python stub files (`.pyi`) get Python highlighting.
+  words such as `in`, `out` and `uniform` stay plain. ([`e8cccd1`])
+- Python stub files (`.pyi`) get Python highlighting. ([`e8cccd1`])
 - The status line counts down the 5-minute prompt cache window, as
   `cache 4:59`. The count starts when a request is sent, once the provider
   has reported cache tokens. The field turns the warning colour in the last
   minute and shows `cache expired` when the window closes, after which the
   next message rebuilds the cache. Hide it with `/statusline`.
   `status_fields` now defaults to `4095`; a mask saved earlier leaves the
-  field off.
+  field off. ([`330eca3`])
 - A provider can be disabled with "+ enable or disable a provider" in
   `/provider`, or `enabled = false` in its `[providers.<name>]` section.
   `/model` does not list a disabled provider or ask it for models. Its key,
   model settings and pinned models stay, and come back when it is enabled
   again. `/provider` refuses to disable the provider that serves the current
   model or the small model, and does not change a provider that a project
-  file defines.
+  file defines. ([`229d8bd`])
 
 ### Changed
 
 - `internet_search` no longer names the search engine in its results or
   errors. An error that several engines share is reported once. The
   `query` description tells the model that quotes and operators may be
-  ignored.
+  ignored. ([`b2c40f8`])
 - A `job` call in the transcript shows the description of the `bash` call
   or `batch` step that started the job, also in a resumed session.
+  ([`aad6022`])
 - MCP tools are named as in Claude Code: `mcp__<server>__<tool>` instead
   of `<server>_<tool>`, and `ListMcpResourcesTool` and
   `ReadMcpResourceTool` instead of `mcp_read`. Update `disable_tools`
-  entries that name MCP tools.
+  entries that name MCP tools. ([`8778376`])
 - Connecting an MCP server no longer prints lines in the transcript. `/mcp`
-  shows its status and tool count.
+  shows its status and tool count. ([`8778376`])
 - An `ask_user` question renders as Markdown, so bold, code, lists and
   tables show as they do in a reply. Rows of a question that wrap keep the
-  block's gutter.
+  block's gutter. ([`e59ac9b`])
 - `ask_user` asks the model to write a question in short paragraphs and
   lists, with the question itself last, instead of one long paragraph.
+  ([`530738d`])
 - Pages that `page_fetch` or `internet_search` fetched are kept for 15
   minutes, so the next page of one, or a `query` on it, reads the copy on
   disk instead of downloading and parsing the page again. Up to 16 pages
   are kept in the spill directory. A copy that no result named is deleted
-  when it is replaced or when the session ends.
+  when it is replaced or when the session ends. ([`b62d517`])
 - The built-in prompts guide web lookups when the web tools are offered:
   look on disk for the version the project uses before searching, use
   `read` with `internet_search`, give `page_fetch` a `query`, and, in the
   main prompts, delegate research that needs several searches and pages to
-  `task`.
+  `task`. ([`b62d517`])
 - `read` returns at most 4 images per model response, `batch` steps
   included, the same limit as attachments and MCP calls. In build mode with
   `bash`, the prompt and the refusal tell the model to combine several
   images into one downscaled image, and to crop a large image to the part
-  it needs.
+  it needs. ([`c9a588a`])
 - With `permissions = "free"` in build mode, a read-only shell command no
   longer runs under Landlock. Free asks for nothing, so the sandbox
   protected nothing and only broke commands that write a cache or temporary
   file, use the network, or read outside the project. Plan mode and
   subagents keep the sandbox. The `bash` description sent to the model
-  follows the setting.
+  follows the setting. ([`c37ea7a`])
 - `patch` applies a hunk whose lines differ from the file only in the
   spaces inside a line or at its end, when that text is in one place only.
   Indentation must still match, and unchanged lines keep the file's text.
+  ([`91a6f0a`])
 - When a hunk's text is in more than one place, the `patch` error shows the
   lines around each match instead of only the first, so the hunk can be
-  widened without reading the file again.
+  widened without reading the file again. ([`91a6f0a`])
 - When a `patch` hunk's text is in more than one place, the hunk applies if
   only one of those places comes after the file's hunk before it, as with
-  `git apply`.
+  `git apply`. ([`5c3931d`])
 - `patch` applies a hunk whose lines differ from the file only in where they
   break, as after a formatter joins or wraps lines, when that text is in one
   place only. Blank lines and indentation must still match, and unchanged
-  lines keep the file's text.
+  lines keep the file's text. ([`5c3931d`])
 - `/rewind` trims the saved session in place. It used to copy the kept turns
   into a new file and keep the old one, so every rewind left a near-full
   copy behind. The turns rewound past can no longer be resumed. A rewind to
   the first message, or in a session live in another arqan, still starts a
-  new file.
+  new file. ([`f594ac0`])
 - A paste at the start of the composer that begins with `/` or `!` gets a
   `\` in front, so it is sent as a message instead of run as a command.
-  Delete the `\` to run it.
+  Delete the `\` to run it. ([`ab7f8b3`])
 
 ### Fixed
 
 - With its reasoning level set to off, a model's status line dropped the
   level, and the mode took its place and read like a level. The status
-  line now shows `off`.
+  line now shows `off`. ([`be37f74`])
 - A message that started with `\/` or `\!` and was sent while a turn ran
-  reached the model with the `\` still in it.
+  reached the model with the `\` still in it. ([`ab7f8b3`])
 - The `todo` tool refused an item of just over 100 bytes, even one of 100
   characters that used a non-ASCII character such as an arrow. It now takes
   items up to 160 bytes, and the error for a longer one says to shorten it.
+  ([`3ad20ec`])
 - Clearing, resuming or compacting a session, or starting one from a plan,
   could let the new conversation overwrite the tools of a connected MCP
   server, often with image data. Every request then failed, for example
-  with `Invalid JSON` from the provider, until arqan restarted.
+  with `Invalid JSON` from the provider, until arqan restarted. ([`98c179a`])
 - After clearing, resuming or compacting a session, or starting one from a
   plan, read-only commands could fail under the Landlock sandbox, even
-  `cat` on a project file, until arqan restarted.
+  `cat` on a project file, until arqan restarted. ([`b01e5de`])
 - With a Claude subscription, every request failed with "You're out of
   extra usage" when an MCP server offered resources. Anthropic treats a
   request that offers a tool named `mcp_` followed by a letter or digit,
-  such as `mcp_read`, as third-party use.
+  such as `mcp_read`, as third-party use. ([`8778376`])
 - A session with many large screenshots no longer fails every request with
   `arena OOM` and `request too large for the scratch arena`, which also
   made `/compact` and resuming fail. A request now carries only the newest
@@ -172,44 +181,45 @@
   take one message over it. Older images are dropped only when a request
   would go over the limit, and then down to a quarter of it, or when the
   prompt cache is rebuilt anyway, so dropping them rarely costs a cache
-  rewrite.
+  rewrite. ([`88a0b07`])
 - A session with many images no longer fills its memory with a second,
   base64 copy of each one. That copy is kept only while at least half the
   session memory is free; after that, an image is encoded into each request
   instead. Before, a session of about 20 large images ran out of room for
   new messages and images, and printed `arena OOM` errors on every request.
+  ([`a05eb5c`])
 - `page_fetch` keeps the block structure of pages built from `div`, list
   and definition list markup, so each block lands on its own line instead
   of one huge line. A line longer than 2048 bytes is split at a space, or
   at a character boundary when it has none. A line that still does not fit
   in a result is clipped and the result says so; the next call starts after
   it. Before, a long line could leave a result with no text, or a
-  continuation call that repeated the same request.
+  continuation call that repeated the same request. ([`b62d517`])
 - A large image drawn in the transcript is now sent to the terminal scaled
   down to the pixels it covers, not at full size. Large images sent through
   tmux could make Ghostty close every window. The model still gets the
-  original image.
+  original image. ([`223f9d2`])
 - Resuming a session sends only the images on screen. An image scrolled
-  off screen is sent when it first comes into view.
+  off screen is sent when it first comes into view. ([`223f9d2`])
 - A new `todo` call no longer causes an unexpected cache miss. The previous
   step list was cut down to a short note even when it was already in the
   cached prefix, so the provider wrote the whole conversation again. It is
   now cut down only when the elision boundary moves past the newer call,
-  and that rebuild is reported as eliding.
+  and that rebuild is reported as eliding. ([`79b60e4`])
 - A notification that asks for input now names what it asks: the question,
   the start of the plan, or the command, path or MCP tool waiting for
   approval, as in `arqan: allow bash: make test`. Before, each kind always
   had the same text. Ghostty uses that text as the notification ID, so on
   KDE Plasma a repeat replaced the earlier notification in the tray and
-  showed no popup. The `notify_command` hook gets the same text.
+  showed no popup. The `notify_command` hook gets the same text. ([`7dba666`])
 - Deleting the last `[Image #n]` marker from the composer now removes the
   image. Before, a message with no marker left still carried every
   attached image, so an image pasted by mistake, or one brought back by a
   rewind, could not be removed. A command typed after a marker, such as
   `[Image #1] /mode`, now puts the marker back in the composer, so the
-  image stays attached.
+  image stays attached. ([`50d8fa7`])
 - With input piped in, a second `/attach` no longer drops the image the
-  first one attached.
+  first one attached. ([`50d8fa7`])
 
 ## [0.12.0] - 2026-10-12
 
@@ -1213,7 +1223,8 @@
 - Portable Linux x86_64 archive, installer, checksum, and draft release
   automation.
 
-[Unreleased]: https://github.com/bissakov/arqan/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/bissakov/arqan/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/bissakov/arqan/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/bissakov/arqan/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/bissakov/arqan/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/bissakov/arqan/compare/v0.9.1...v0.10.0
@@ -1227,6 +1238,35 @@
 [0.2.0]: https://github.com/bissakov/arqan/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/bissakov/arqan/releases/tag/v0.1.0
 
+[`be37f74`]: https://github.com/bissakov/arqan/commit/be37f7428e6492a51a3b1ac97a81b4b5313b3335
+[`e6b7e4e`]: https://github.com/bissakov/arqan/commit/e6b7e4e900795ec0ed4ea15d276292bf021cc1d1
+[`05f8249`]: https://github.com/bissakov/arqan/commit/05f8249240667fcde9811b83e1d7593c0941fdb7
+[`0628f36`]: https://github.com/bissakov/arqan/commit/0628f367700f728263bfc6bb01a584b90cb3f5a8
+[`b513812`]: https://github.com/bissakov/arqan/commit/b5138122258bee634c8e8e88078b79f9c7cf64ea
+[`b62d517`]: https://github.com/bissakov/arqan/commit/b62d517ceeba0373bb846132aa173d3f7d0640c9
+[`e8cccd1`]: https://github.com/bissakov/arqan/commit/e8cccd19f78659cf185f8e551a6eb53e53d6696b
+[`330eca3`]: https://github.com/bissakov/arqan/commit/330eca30261aa3fd2f01ddfab7dc8433667fc884
+[`229d8bd`]: https://github.com/bissakov/arqan/commit/229d8bd1a3a652532da415dd69efb5dda2bfce01
+[`b2c40f8`]: https://github.com/bissakov/arqan/commit/b2c40f839d2f7804eb34153d179f85f310ba0b84
+[`aad6022`]: https://github.com/bissakov/arqan/commit/aad60220150b4912bf615055eccd66d937428ae7
+[`8778376`]: https://github.com/bissakov/arqan/commit/8778376a117a2b4a835939cf8bf8c5a9927bbb7e
+[`e59ac9b`]: https://github.com/bissakov/arqan/commit/e59ac9b547831d0767f87b948bbe21038fb39040
+[`530738d`]: https://github.com/bissakov/arqan/commit/530738ddb64e37205fd76dcf6783298710c029ab
+[`c9a588a`]: https://github.com/bissakov/arqan/commit/c9a588a70eda7377f7c7d42c1c515feb68774d52
+[`c37ea7a`]: https://github.com/bissakov/arqan/commit/c37ea7ae123f33e6b2c900b3b1945a7c62201eee
+[`91a6f0a`]: https://github.com/bissakov/arqan/commit/91a6f0a3e243d17fcc53eeab7f4d4065c9635770
+[`5c3931d`]: https://github.com/bissakov/arqan/commit/5c3931d2319d4357b710432a1bee745b3dd60a7d
+[`f594ac0`]: https://github.com/bissakov/arqan/commit/f594ac08d6d7fcd0bd413c440b36d606d0c2e28d
+[`ab7f8b3`]: https://github.com/bissakov/arqan/commit/ab7f8b38d282cc7ae47daee06b8f34802edfcb75
+[`3ad20ec`]: https://github.com/bissakov/arqan/commit/3ad20ecb8d677d6808e8b4d3602c13623965e8a3
+[`98c179a`]: https://github.com/bissakov/arqan/commit/98c179a3f1e43836e4bba3672f6465dc8b353e4c
+[`b01e5de`]: https://github.com/bissakov/arqan/commit/b01e5de4a9816376e8d82a01bea0690b61e2debf
+[`88a0b07`]: https://github.com/bissakov/arqan/commit/88a0b075dec28a0394db115fe5f812ab2a3bde83
+[`a05eb5c`]: https://github.com/bissakov/arqan/commit/a05eb5c6533aa087ec633347f0233900316eba21
+[`223f9d2`]: https://github.com/bissakov/arqan/commit/223f9d2ba46de4fb579c3fc0f66cd1bcedaea0c1
+[`79b60e4`]: https://github.com/bissakov/arqan/commit/79b60e4a48860fc7ce4e1260be617a6ec646923f
+[`7dba666`]: https://github.com/bissakov/arqan/commit/7dba6664b6792bcd94dca681fc5a66fa423ec01d
+[`50d8fa7`]: https://github.com/bissakov/arqan/commit/50d8fa714d0455e4a21cb7e7f77b64d024dbd3af
 [`79c9f62`]: https://github.com/bissakov/arqan/commit/79c9f628a4537693a1493bf6d34886d745adc07c
 [`ff4563d`]: https://github.com/bissakov/arqan/commit/ff4563d6e9071c9437c76ebe135909f1bb43d5e1
 [`056f0bd`]: https://github.com/bissakov/arqan/commit/056f0bd1033ed06b0440f8d9b925f6baf2f97cf3
