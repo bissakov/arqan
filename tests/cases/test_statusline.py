@@ -7,7 +7,6 @@ ITEMS = (
     "State",
     "Model",
     "Reasoning effort",
-    "Thinking budget",
     "Mode",
     "Provider",
     "Working directory",
@@ -20,6 +19,10 @@ ITEMS = (
 
 # A long working directory would push the cache field off the row.
 CACHE_FIELDS = str(1 | 2 | 2048)
+
+# Bit 3 of status_fields belonged to the thinking budget field, since removed.
+STATUS_BITS = (0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11)
+PERMISSIONS_BIT = 1 << STATUS_BITS[ITEMS.index("Permissions")]
 
 
 def open_statusline(s):
@@ -83,6 +86,25 @@ def test_statusline_visibility_survives_a_restart(ctx):
     open_statusline(again)
     select(again, "Model")
     assert "[ ] Model" in again.popup_selected(), again.text()
+
+
+def test_an_old_status_mask_hides_the_same_fields(ctx):
+    """A mask saved while bit 3 was the thinking budget field still hides the
+    same fields, and a toggle writes the same layout."""
+    state = ctx.state_file()
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(f"status_fields = {4095 & ~PERMISSIONS_BIT}\n")
+    s = ctx.spawn()
+    open_statusline(s)
+    for label in ITEMS:
+        mark = "[ ]" if label == "Permissions" else "[x]"
+        assert f"{mark} {label}" in s.popup_selected(), s.text()
+        s.key("down").sync()
+
+    select(s, "Model").key("space").sync()
+    model_bit = 1 << STATUS_BITS[ITEMS.index("Model")]
+    expected = sum(1 << b for b in STATUS_BITS) & ~PERMISSIONS_BIT & ~model_bit
+    assert ctx.state()["status_fields"] == str(expected), ctx.state()
 
 
 def test_the_cache_window_counts_down_then_expires(ctx):

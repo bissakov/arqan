@@ -82,21 +82,25 @@ def test_the_stepped_level_survives_a_restart(ctx):
     assert ctx.mock.requests[-1]["reasoning_effort"] == "low"
 
 
-def test_a_model_with_only_budgets_steps_the_budget(ctx):
-    """With no effort list, the key steps the thinking budgets instead."""
+def test_thinking_budgets_are_not_reasoning_levels(ctx):
+    """An old budget list in a profile gives the key nothing to step."""
     s = model_with(ctx,
                    "thinking_budgets = 1024,4096\nthinking_budget = 1024\n")
+    s.wait_for(lambda t: "mock-model \u00b7 build" in s.status_line(),
+               "the status line without a budget")
     s.key("alt-t")
-    s.wait_text("thinking budget: 4096")
+    s.wait_text("no reasoning levels")
 
 
-def test_an_active_budget_is_stepped_over_a_kept_effort_list(ctx):
-    """Choosing budgets in /model keeps the old effort list; the key steps
-    the budgets the model uses."""
+def test_an_old_active_budget_leaves_the_efforts_in_charge(ctx):
+    """A profile that still names an active budget steps its efforts, and
+    shows off until one is chosen."""
     s = model_with(ctx, "reasoning_efforts = low,high\n"
                         "thinking_budgets = 1024,4096\nthinking_budget = 1024\n")
+    s.wait_for(lambda t: "mock-model \u00b7 off \u00b7 build" in s.status_line(),
+               "off on the status line")
     s.key("alt-t")
-    s.wait_text("thinking budget: 4096")
+    s.wait_text("reasoning effort: low")
 
 
 def test_a_custom_template_is_not_reported_as_off(ctx):
@@ -116,15 +120,6 @@ def test_the_status_line_says_off_rather_than_dropping_the_field(ctx):
     s.key("alt-t")
     s.wait_for(lambda t: "mock-model \u00b7 off \u00b7 build" in s.status_line(),
                "off on the status line")
-
-
-def test_an_active_budget_takes_the_place_of_off(ctx):
-    """Off is shown only when no reasoning control is active at all."""
-    s = model_with(ctx, "reasoning_efforts = low\nthinking_budgets = 1024\n"
-                        "thinking_budget = 1024\n")
-    s.wait_for(lambda t: "thinking 1024" in s.status_line(),
-               "the budget on the status line")
-    assert "\u00b7 off \u00b7" not in s.status_line(), s.status_line()
 
 
 def test_a_model_without_levels_shows_no_reasoning_field(ctx):

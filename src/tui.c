@@ -32,8 +32,14 @@
 #define TUI_PATH_SLOT       512
 #define TUI_PATH_DEPTH      12
 
-_Static_assert(TUI_STATUS_N == AGENT_STATUS_FIELDS,
+_Static_assert(TUI_STATUS_N + 1 == AGENT_STATUS_FIELDS,
                "status preference mask must cover every field");
+
+/* INVARIANT: the status_fields setting keeps TuiStatusItem i at bit
+ * k_status_bit[i]. Bit 3 held the retired thinking budget field; never reuse
+ * it, or saved settings show the wrong fields. */
+static const u8 k_status_bit[TUI_STATUS_N] = {0, 1, 2, 4,  5, 6,
+                                              7, 8, 9, 10, 11};
 #define TUI_PATH_SCAN     20000
 #define TUI_PICK_QUERY    64
 #define TUI_FIND_QUERY    128
@@ -74,7 +80,6 @@ typedef struct {
     Str model;
     Str provider;
     Str reasoning_effort;
-    Str thinking_budget;
     b8 reasoning_levels;
     AgentMode mode;
     PermissionPolicy permissions;
@@ -3453,8 +3458,6 @@ static void repaint(void) {
     u64 status_hash = row_hash(g_tui.model, g_tui.provider, ROW_STATUS);
     status_hash = hash_add(status_hash, g_tui.reasoning_effort.p,
                            g_tui.reasoning_effort.n);
-    status_hash =
-        hash_add(status_hash, g_tui.thinking_budget.p, g_tui.thinking_budget.n);
     status_hash = hash_add(status_hash, &copied, sizeof copied);
     status_hash = hash_add(status_hash, &g_tui.mode, sizeof g_tui.mode);
     status_hash =
@@ -3520,27 +3523,13 @@ static void repaint(void) {
             put_status_field(g_tui.model, theme_sgr(THEME_TEXT), body_cols,
                              &used, &have_field);
         Str effort = g_tui.reasoning_effort;
-        Str budget = g_tui.thinking_budget;
-        b8 effort_on = effort.n && !str_eq_ci(effort, STR("off"));
-        b8 budget_on = budget.n && !str_eq_ci(budget, STR("off"));
         if (g_tui.status_visible[TUI_STATUS_REASONING]) {
-            if (effort_on)
+            if (effort.n && !str_eq_ci(effort, STR("off")))
                 put_status_field(effort, theme_sgr(THEME_TEXT), body_cols,
                                  &used, &have_field);
-            else if (g_tui.reasoning_levels && !budget_on)
+            else if (g_tui.reasoning_levels)
                 put_status_field(STR("off"), theme_sgr(THEME_TEXT), body_cols,
                                  &used, &have_field);
-        }
-        if (g_tui.status_visible[TUI_STATUS_THINKING]) {
-            if (budget_on) {
-                char thinking[AGENT_MAX_REASONING_LIST + 10];
-                i32 n = snprintf(thinking, sizeof thinking, "thinking %.*s",
-                                 (i32)budget.n, budget.p);
-                if (n > 0)
-                    put_status_field((Str){thinking, (size_t)n},
-                                     theme_sgr(THEME_TEXT), body_cols, &used,
-                                     &have_field);
-            }
         }
         if (g_tui.status_visible[TUI_STATUS_MODE])
             put_status_field(
@@ -3550,8 +3539,8 @@ static void repaint(void) {
         if (g_tui.status_visible[TUI_STATUS_PROVIDER])
             put_status_field(g_tui.provider, theme_sgr(THEME_TEXT), body_cols,
                              &used, &have_field);
-        /* INVARIANT: paint order is priority, but TuiStatusItem is the bit
-         * layout of the status_fields setting and may not follow it. */
+        /* INVARIANT: paint order is priority; k_status_bit, not paint order,
+         * fixes the status_fields bits. */
         if (g_tui.todo_total && g_tui.status_visible[TUI_STATUS_TODO]) {
             char todo[24];
             i32 n = snprintf(todo, sizeof todo, "todo %zu/%zu", g_tui.todo_done,
@@ -3664,7 +3653,8 @@ void tui_start(Str model, Str base_url, b8 missing_key, b8 setup,
     memset(&g_view, 0, sizeof g_view);
     keys_selfcheck();
     for (size_t i = 0; i < TUI_STATUS_N; i++)
-        g_tui.status_visible[i] = (status_fields & ((u64)1 << i)) != 0;
+        g_tui.status_visible[i] =
+            (status_fields & ((u64)1 << k_status_bit[i])) != 0;
     g_tui.find_cur = SIZE_MAX;
     g_tui.keep_off = SIZE_MAX;
     g_tui.tty = !plain && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
@@ -3865,9 +3855,8 @@ void tui_set_provider(Str name) {
     repaint();
 }
 
-void tui_set_reasoning(Str effort, Str thinking_budget, b8 has_levels) {
+void tui_set_reasoning(Str effort, b8 has_levels) {
     g_tui.reasoning_effort = effort;
-    g_tui.thinking_budget = thinking_budget;
     g_tui.reasoning_levels = has_levels;
     repaint();
 }
@@ -3890,6 +3879,13 @@ void tui_set_status_visible(TuiStatusItem item, b8 visible) {
     if ((size_t)item >= TUI_STATUS_N) return;
     g_tui.status_visible[item] = visible;
     repaint();
+}
+
+u64 tui_status_fields(void) {
+    u64 mask = 0;
+    for (size_t i = 0; i < TUI_STATUS_N; i++)
+        if (g_tui.status_visible[i]) mask |= (u64)1 << k_status_bit[i];
+    return mask;
 }
 
 void tui_set_mode(AgentMode mode) {

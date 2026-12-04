@@ -607,8 +607,7 @@ def test_anthropic_effort_enables_visible_adaptive_thinking(ctx):
     write_provider(ctx, "anth", ctx.mock.base_url, key="sk", api="anthropic")
     with ctx.config_file().open("a") as f:
         f.write('[providers.anth.models."mock-model"]\n'
-                "reasoning_efforts = low,medium,high\nreasoning_effort = medium\n"
-                "thinking_budgets = 1024\nthinking_budget = 1024\n")
+                "reasoning_efforts = low,medium,high\nreasoning_effort = medium\n")
     select_provider(ctx, "anth")
     ctx.scenario("text=ok")
     s = ctx.spawn(ARQAN_BASE_URL=None, ARQAN_API_KEY=None, ARQAN_MODEL=None)
@@ -617,6 +616,21 @@ def test_anthropic_effort_enables_visible_adaptive_thinking(ctx):
     body = ctx.mock.requests[-1]
     assert body["thinking"] == {"type": "adaptive", "display": "summarized"}
     assert body["output_config"] == {"effort": "medium"}
+
+
+def test_anthropic_sends_no_thinking_budget(ctx):
+    """An old budget in a profile does not turn thinking on."""
+    write_provider(ctx, "anth", ctx.mock.base_url, key="sk", api="anthropic")
+    with ctx.config_file().open("a") as f:
+        f.write('[providers.anth.models."mock-model"]\n'
+                "thinking_budgets = 1024\nthinking_budget = 1024\n")
+    select_provider(ctx, "anth")
+    ctx.scenario("text=ok")
+    s = ctx.spawn(ARQAN_BASE_URL=None, ARQAN_API_KEY=None, ARQAN_MODEL=None)
+    s.submit("hello")
+    s.wait_turn_done()
+    body = ctx.mock.requests[-1]
+    assert "thinking" not in body and "output_config" not in body, body
 
 
 def test_provider_answers_take_the_composer_editing_keys(ctx):
@@ -681,20 +695,20 @@ def test_provider_editor_can_clear_the_stored_key(ctx):
     assert "key" not in section, section
 
 
-def test_provider_reasoning_template_substitutes_a_number(ctx):
-    """Templates are structured JSON, so a budget placeholder is a number."""
+def test_provider_reasoning_template_substitutes_the_effort(ctx):
+    """Templates are structured JSON, so the effort placeholder is a string."""
     write_provider(ctx, "custom", ctx.mock.base_url, key="sk", api="openai")
     with ctx.config_file().open("a") as f:
         f.write('[providers.custom.models."mock-model"]\n'
-                "thinking_budgets = 17\nthinking_budget = 17\n"
-                "reasoning_template = {\"vendor_budget\":\"$thinking_budget\",\"static\":true}\n")
+                "reasoning_efforts = low,high\nreasoning_effort = high\n"
+                "reasoning_template = {\"vendor_effort\":\"$reasoning_effort\",\"static\":true}\n")
     select_provider(ctx, "custom")
     ctx.scenario("text=ok")
     s = ctx.spawn(ARQAN_BASE_URL=None, ARQAN_API_KEY=None, ARQAN_MODEL=None)
     s.submit("hello")
     s.wait_turn_done()
     body = ctx.mock.requests[-1]
-    assert body["vendor_budget"] == 17 and body["static"] is True, body
+    assert body["vendor_effort"] == "high" and body["static"] is True, body
 
 
 def test_invalid_reasoning_template_never_reaches_the_provider(ctx):

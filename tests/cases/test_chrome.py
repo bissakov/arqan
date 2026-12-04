@@ -180,8 +180,6 @@ def test_status_names_active_reasoning_controls(ctx):
         '[providers.local-chatgpt.models."gpt-5.6-terra"]\n'
         "reasoning_efforts = low,xhigh\n"
         "reasoning_effort = xhigh\n"
-        "thinking_budgets = 1024,2048\n"
-        "thinking_budget = 1024\n"
     )
     assert config.exists()
     state = ctx.state_file()
@@ -190,9 +188,8 @@ def test_status_names_active_reasoning_controls(ctx):
     s = ctx.spawn(cols=160, ARQAN_BASE_URL=None, ARQAN_API_KEY=None,
                   ARQAN_MODEL=None)
     fields = [s.status_field(i) for i in range(8)]
-    assert fields[:6] == [
-        "ready", "gpt-5.6-terra", "xhigh", "thinking 1024", "build",
-        "local-chatgpt",
+    assert fields[:5] == [
+        "ready", "gpt-5.6-terra", "xhigh", "build", "local-chatgpt",
     ], s.status_line()
 
 

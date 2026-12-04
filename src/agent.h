@@ -703,8 +703,7 @@ b8 favorites_toggle(Favorites *f, Str provider, Str model, Arena *scratch,
 b8 favorites_forget(Str provider, Arena *scratch);
 
 typedef struct {
-    Str reasoning_efforts, thinking_budgets;
-    Str reasoning_effort, thinking_budget, reasoning_template;
+    Str reasoning_efforts, reasoning_effort, reasoning_template;
     size_t context_window;
     b8 configured;
 } ModelProfile;
@@ -908,8 +907,7 @@ typedef struct {
     Str small_model;
 
     Str small_provider;
-    Str reasoning_efforts, thinking_budgets;
-    Str reasoning_effort, thinking_budget;
+    Str reasoning_efforts, reasoning_effort;
     Str reasoning_template;
     size_t context_window;
     b8 base_url_set;
@@ -958,9 +956,7 @@ typedef struct {
     char owned_api_key[AGENT_MAX_API_KEY + 1];
     char owned_provider[AGENT_MAX_ENDPOINT_NAME + 1];
     char owned_reasoning_efforts[AGENT_MAX_REASONING_LIST + 1];
-    char owned_thinking_budgets[AGENT_MAX_REASONING_LIST + 1];
     char owned_reasoning_effort[AGENT_MAX_REASONING_LIST + 1];
-    char owned_thinking_budget[AGENT_MAX_REASONING_LIST + 1];
     char owned_reasoning_template[AGENT_MAX_REASONING_TEMPLATE + 1];
 } Config;
 
@@ -975,7 +971,7 @@ b8 config_set_connection(Config *c, Str name, Str base_url, ApiKind api,
 b8 config_set_endpoint(Config *c, Str name, Str base_url, Str model,
                        ApiKind api, Str key);
 b8 config_set_model_profile(Config *c, const ModelProfile *p);
-b8 config_set_reasoning(Config *c, b8 effort, Str value);
+b8 config_set_reasoning(Config *c, Str effort);
 
 
 typedef struct {
@@ -2285,7 +2281,6 @@ typedef enum {
     TUI_STATUS_STATE,
     TUI_STATUS_MODEL,
     TUI_STATUS_REASONING,
-    TUI_STATUS_THINKING,
     TUI_STATUS_MODE,
     TUI_STATUS_PROVIDER,
     TUI_STATUS_CWD,
@@ -2395,7 +2390,7 @@ void tui_set_model(Str model);
 void tui_set_mode(AgentMode mode);
 void tui_set_permissions(PermissionPolicy policy);
 void tui_set_provider(Str name);
-void tui_set_reasoning(Str effort, Str thinking_budget, b8 has_levels);
+void tui_set_reasoning(Str effort, b8 has_levels);
 
 void tui_set_setup(b8 on);
 
@@ -2403,6 +2398,7 @@ void tui_restyle(void);
 
 b8 tui_status_visible(TuiStatusItem item);
 void tui_set_status_visible(TuiStatusItem item, b8 visible);
+u64 tui_status_fields(void);
 
 #define NO_PROVIDER_HINT \
     STR("no provider yet: type /provider, then \"+ add a provider\"")

@@ -32,7 +32,7 @@ static Str model_section(Str provider, Str model, Arena *a) {
     return buf_ok(&b) ? buf_finish(&b) : (Str){0};
 }
 
-static b8 model_list_ok(Str list, b8 budgets) {
+static b8 model_list_ok(Str list) {
     if (list.n > AGENT_MAX_REASONING_LIST) return false;
     size_t off = 0, count = 0;
     while (off < list.n) {
@@ -40,11 +40,6 @@ static b8 model_list_ok(Str list, b8 budgets) {
         while (end < list.n && list.p[end] != ',') end++;
         Str item = str_trim((Str){list.p + off, end - off});
         if (!item.n || ++count > AGENT_MAX_ENDPOINTS) return false;
-        if (budgets) {
-            b8 ok = false;
-            i64 n = str_int(item, &ok);
-            if (!ok || n <= 0) return false;
-        }
         for (size_t prev = 0; prev < off;) {
             size_t pend = prev;
             while (pend < list.n && list.p[pend] != ',') pend++;
@@ -77,12 +72,8 @@ static void model_profile_take(ModelProfile *p, const Settings *s, Str sec,
         Str key = s->key[i], v = s->val[i];
         if (str_eq(key, STR("reasoning_efforts")))
             p->reasoning_efforts = str_dup_opt(out, v);
-        else if (str_eq(key, STR("thinking_budgets")))
-            p->thinking_budgets = str_dup_opt(out, v);
         else if (str_eq(key, STR("reasoning_effort")))
             p->reasoning_effort = str_dup_opt(out, v);
-        else if (str_eq(key, STR("thinking_budget")))
-            p->thinking_budget = str_dup_opt(out, v);
         else if (str_eq(key, STR("reasoning_template")))
             p->reasoning_template = str_dup_opt(out, v);
         else if (str_eq(key, STR("context_window"))) {
@@ -110,20 +101,16 @@ void model_profile_load(ModelProfile *p, Str provider, Str model, Arena *out,
         if (settings_load(&s, files[i], scratch))
             model_profile_take(p, &s, section, out);
     }
-    if (!model_list_ok(p->reasoning_efforts, false)
-        || !model_list_ok(p->thinking_budgets, true)
+    if (!model_list_ok(p->reasoning_efforts)
         || !model_selected_ok(p->reasoning_efforts, p->reasoning_effort)
-        || !model_selected_ok(p->thinking_budgets, p->thinking_budget)
         || p->reasoning_template.n > AGENT_MAX_REASONING_TEMPLATE)
         *p = (ModelProfile){0};
 }
 
 b8 model_profile_save(Str provider, Str model, const ModelProfile *p,
                       Arena *scratch) {
-    if (!p || !model_list_ok(p->reasoning_efforts, false)
-        || !model_list_ok(p->thinking_budgets, true)
+    if (!p || !model_list_ok(p->reasoning_efforts)
         || !model_selected_ok(p->reasoning_efforts, p->reasoning_effort)
-        || !model_selected_ok(p->thinking_budgets, p->thinking_budget)
         || p->reasoning_template.n > AGENT_MAX_REASONING_TEMPLATE
         || p->context_window > AGENT_MAX_CONTEXT_WINDOW)
         return false;
@@ -134,14 +121,12 @@ b8 model_profile_save(Str provider, Str model, const ModelProfile *p,
     char window[32] = {0};
     if (p->context_window)
         snprintf(window, sizeof window, "%zu", p->context_window);
-    Str keys[6] = {STR("context_window"),   STR("reasoning_efforts"),
-                   STR("thinking_budgets"), STR("reasoning_effort"),
-                   STR("thinking_budget"),  STR("reasoning_template")};
-    Str vals[6] = {str_c(window),       p->reasoning_efforts,
-                   p->thinking_budgets, p->reasoning_effort,
-                   p->thinking_budget,  p->reasoning_template};
+    Str keys[4] = {STR("context_window"), STR("reasoning_efforts"),
+                   STR("reasoning_effort"), STR("reasoning_template")};
+    Str vals[4] = {str_c(window), p->reasoning_efforts, p->reasoning_effort,
+                   p->reasoning_template};
     b8 ok = dir.n && path.n && section.n && paths_ensure_dir(dir)
-            && settings_set(path, section, keys, vals, 6, 0600, scratch);
+            && settings_set(path, section, keys, vals, 4, 0600, scratch);
     scratch->off = mark;
     return ok;
 }

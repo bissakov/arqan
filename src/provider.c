@@ -1654,8 +1654,7 @@ static b8 template_owned(Str key, const Provider *p) {
     if (p->cfg->api != API_ANTHROPIC) return false;
     if (str_eq(key, STR("output_config")) && p->cfg->reasoning_effort.n)
         return true;
-    return str_eq(key, STR("thinking"))
-           && (p->cfg->thinking_budget.n || p->cfg->reasoning_effort.n);
+    return str_eq(key, STR("thinking")) && p->cfg->reasoning_effort.n;
 }
 
 /* ---- prompt cache key ----------------------------------------------------
@@ -1693,17 +1692,6 @@ static b8 write_template_value(Buf *b, const JVal *v, const Config *c,
             return false;
         }
         buf_json_str(b, c->reasoning_effort);
-        return true;
-    }
-    if (v->type == J_STR && str_eq(v->u.s, STR("$thinking_budget"))) {
-        b8 ok = false;
-        i64 n = str_int(c->thinking_budget, &ok);
-        if (!c->thinking_budget.n || !ok || n <= 0) {
-            snprintf(err, err_cap,
-                     "reasoning template references a budget that is Off");
-            return false;
-        }
-        buf_putf(b, "%lld", (long long)n);
         return true;
     }
     if (v->type == J_ARR) {
@@ -1773,13 +1761,6 @@ static b8 build_request(Buf *b, const Provider *p, char *err, size_t err_cap) {
     if (anth && p->cfg->reasoning_effort.n) {
         buf_puts(b, STR(",\"thinking\":{\"type\":\"adaptive\","
                         "\"display\":\"summarized\"}"));
-    } else if (anth && p->cfg->thinking_budget.n) {
-        buf_putf(b,
-                 ",\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":%.*s,"
-                 "\"display\":\"summarized\"}",
-                 (i32)p->cfg->thinking_budget.n, p->cfg->thinking_budget.p);
-    }
-    if (anth && p->cfg->reasoning_effort.n) {
         buf_puts(b, STR(",\"output_config\":{\"effort\":"));
         buf_json_str(b, p->cfg->reasoning_effort);
         buf_putc(b, '}');

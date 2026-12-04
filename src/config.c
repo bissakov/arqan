@@ -437,48 +437,32 @@ b8 config_set_endpoint(Config *c, Str name, Str base_url, Str model,
 
 b8 config_set_model_profile(Config *c, const ModelProfile *p) {
     if (!c || !p || p->reasoning_efforts.n > AGENT_MAX_REASONING_LIST
-        || p->thinking_budgets.n > AGENT_MAX_REASONING_LIST
         || p->reasoning_effort.n > AGENT_MAX_REASONING_LIST
-        || p->thinking_budget.n > AGENT_MAX_REASONING_LIST
         || p->reasoning_template.n > AGENT_MAX_REASONING_TEMPLATE
         || p->context_window > AGENT_MAX_CONTEXT_WINDOW)
         return false;
     Str efforts =
         config_owned(c->owned_reasoning_efforts,
                      sizeof c->owned_reasoning_efforts, p->reasoning_efforts);
-    Str budgets =
-        config_owned(c->owned_thinking_budgets,
-                     sizeof c->owned_thinking_budgets, p->thinking_budgets);
     Str effort =
         config_owned(c->owned_reasoning_effort,
                      sizeof c->owned_reasoning_effort, p->reasoning_effort);
-    Str budget =
-        config_owned(c->owned_thinking_budget, sizeof c->owned_thinking_budget,
-                     p->thinking_budget);
     Str templ =
         config_owned(c->owned_reasoning_template,
                      sizeof c->owned_reasoning_template, p->reasoning_template);
-    if (!efforts.p || !budgets.p || !effort.p || !budget.p || !templ.p)
-        return false;
+    if (!efforts.p || !effort.p || !templ.p) return false;
     c->reasoning_efforts = p->reasoning_efforts.n ? efforts : (Str){0};
-    c->thinking_budgets = p->thinking_budgets.n ? budgets : (Str){0};
     c->reasoning_effort = p->reasoning_effort.n ? effort : (Str){0};
-    c->thinking_budget = p->thinking_budget.n ? budget : (Str){0};
     c->reasoning_template = p->reasoning_template.n ? templ : (Str){0};
     c->context_window = p->context_window;
     return true;
 }
 
-b8 config_set_reasoning(Config *c, b8 effort, Str value) {
-    char *dst = effort ? c->owned_reasoning_effort : c->owned_thinking_budget;
-    size_t cap = effort ? sizeof c->owned_reasoning_effort
-                        : sizeof c->owned_thinking_budget;
-    Str saved = config_owned(dst, cap, value);
+b8 config_set_reasoning(Config *c, Str effort) {
+    Str saved = config_owned(c->owned_reasoning_effort,
+                             sizeof c->owned_reasoning_effort, effort);
     if (!saved.p) return false;
-    if (effort)
-        c->reasoning_effort = value.n ? saved : (Str){0};
-    else
-        c->thinking_budget = value.n ? saved : (Str){0};
+    c->reasoning_effort = effort.n ? saved : (Str){0};
     return true;
 }
 
@@ -545,9 +529,7 @@ b8 config_load(Config *c, const Conf *conf, Arena *persist) {
     c->disable_tools = str_eq(tools, STR("none")) ? (Str){0} : tools;
 
     c->reasoning_efforts = conf->model_profile.reasoning_efforts;
-    c->thinking_budgets = conf->model_profile.thinking_budgets;
     c->reasoning_effort = conf->model_profile.reasoning_effort;
-    c->thinking_budget = conf->model_profile.thinking_budget;
     c->reasoning_template = conf->model_profile.reasoning_template;
     c->context_window = conf->model_profile.context_window;
 
