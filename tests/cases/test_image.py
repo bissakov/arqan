@@ -535,6 +535,29 @@ def test_ctrl_v_during_a_turn_attaches_to_the_next_message(ctx):
     assert len(openai_images(body)) == 1, body["messages"][-1]
 
 
+def test_a_paste_queued_behind_a_marker_loses_its_escape(ctx):
+    """Regression: a message queued mid-turn lost its escape only at the
+    start of the draft, so one behind a marker reached the model with it."""
+    path = clipboard(ctx, png(4, 3))
+    ctx.scenario("text=ok,hold=1")
+    s = ctx.spawn(PATH=path)
+    s.submit("start")
+    s.wait_activity("thinking")
+    s.key("ctrl-v")
+    wait_composer(s, "[Image #1]")
+    s.paste("/title")
+    s.sync()
+    assert s.composer_text() == "[Image #1] \\/title", s.composer_lines()
+    s.key("enter")
+    s.wait_text("message queued")
+    ctx.mock.release()
+    s.wait_turn_done()
+    assert len(ctx.mock.requests) == 2, ctx.mock.requests
+    body = ctx.mock.requests[-1]
+    assert len(openai_images(body)) == 1, body["messages"][-1]
+    assert body["messages"][-1]["content"][0]["text"] == "[Image #1] /title"
+
+
 def test_picking_an_image_from_the_path_popup_attaches_it(ctx):
     """A path names a file the model can open; an image is not one of those,
     so the picker hands over the bytes instead of the name."""
@@ -711,6 +734,68 @@ def test_a_command_typed_behind_a_marker_leaves_it_in_place(ctx):
     body = ctx.mock.requests[-1]
     assert len(openai_images(body)) == 1, body["messages"][-1]
     assert body["messages"][-1]["content"][0]["text"] == "[Image #1] look"
+
+
+def test_a_paste_behind_a_marker_is_escaped(ctx):
+    """Regression: a slash line pasted behind a marker ran as a command,
+    because only a paste at the start of the draft was escaped."""
+    shot(ctx)
+    ctx.scenario("text=seen")
+    s = ctx.spawn()
+    attach(s, "shot.png")
+    wait_composer(s, "[Image #1]")
+    s.paste("/title")
+    s.sync()
+    assert s.composer_text() == "[Image #1] \\/title", s.composer_lines()
+    s.submit()
+    s.wait_text("seen")
+    s.wait_turn_done()
+    body = ctx.mock.requests[-1]
+    assert len(openai_images(body)) == 1, body["messages"][-1]
+    assert body["messages"][-1]["content"][0]["text"] == "[Image #1] /title"
+
+
+def test_a_typed_escape_behind_a_marker_is_dropped(ctx):
+    """Regression: an escape typed behind a marker kept the line from
+    running as a command but went to the model with the message."""
+    shot(ctx)
+    ctx.scenario("text=seen")
+    s = ctx.spawn()
+    attach(s, "shot.png")
+    wait_composer(s, "[Image #1]")
+    s.submit("\\!echo not-run")
+    s.wait_text("seen")
+    s.wait_turn_done()
+    body = ctx.mock.requests[-1]
+    assert len(openai_images(body)) == 1, body["messages"][-1]
+    assert body["messages"][-1]["content"][0]["text"] == \
+        "[Image #1] !echo not-run"
+    assert "\u25c6  shell" not in s.text(), s.text()
+
+
+def test_a_rewound_slash_message_behind_a_marker_stays_text(ctx):
+    """Rewinding to a message that reads like a command behind its marker
+    gives it back escaped, so Enter sends it again instead of running it."""
+    shot(ctx)
+    ctx.scenario("text=ok")
+    s = ctx.spawn()
+    attach(s, "shot.png")
+    wait_composer(s, "[Image #1]")
+    s.paste("/title")
+    s.sync()
+    s.submit()
+    s.wait_text("ok")
+    s.wait_turn_done()
+    s.key("esc").sync()
+    s.key("esc")
+    s.wait_status("rewind to a message")
+    s.key("enter")
+    wait_composer(s, "[Image #1] \\/title")
+    s.submit()
+    s.wait_turn_done()
+    body = ctx.mock.requests[-1]
+    assert len(openai_images(body)) == 1, body["messages"][-1]
+    assert body["messages"][-1]["content"][0]["text"] == "[Image #1] /title"
 
 
 def test_a_typed_attach_keeps_the_markers_it_was_typed_behind(ctx):
