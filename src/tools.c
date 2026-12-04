@@ -1263,6 +1263,16 @@ static void job_drain(i32 in, i32 out, size_t written) {
 }
 
 
+static b8 job_slot_free(void) {
+    for (size_t i = 0; i < AGENT_MAX_JOBS; i++) {
+        Job *j = &g_tools.job.jobs[i];
+        if (!j->id) return true;
+        job_refresh(j);
+        if (!j->running && j->reported) return true;
+    }
+    return false;
+}
+
 static u32 job_detach(pid_t pid, i32 pipe_fd, Spill *spill, Str cmd) {
     Job *slot = NULL;
     for (size_t i = 0; i < AGENT_MAX_JOBS && !slot; i++)
@@ -1312,13 +1322,17 @@ static u32 job_detach(pid_t pid, i32 pipe_fd, Spill *spill, Str cmd) {
     return slot->id;
 }
 
-static void job_elapsed_text(const Job *j, char *z, size_t cap) {
-    f64 end = j->running || j->ended <= 0.0 ? agent_now_seconds() : j->ended;
-    u32 s = end > j->started ? (u32)(end - j->started) : 0;
+static void elapsed_text(f64 from, f64 to, char *z, size_t cap) {
+    u32 s = to > from ? (u32)(to - from) : 0;
     if (s < 60)
         snprintf(z, cap, "%us", s);
     else
         snprintf(z, cap, "%um%02us", s / 60, s % 60);
+}
+
+static void job_elapsed_text(const Job *j, char *z, size_t cap) {
+    f64 end = j->running || j->ended <= 0.0 ? agent_now_seconds() : j->ended;
+    elapsed_text(j->started, end, z, cap);
 }
 
 static void job_status_text(const Job *j, char *z, size_t cap) {
@@ -1469,7 +1483,8 @@ ProgramEnd shell_run_program(const char *const *argv,
 
 static b8 shell_capture_page(Str cmd, size_t offset, size_t limit,
                              i32 timeout_ms, b8 round_cut, ShellClass cls,
-                             Buf *out, char *err, size_t err_cap) {
+                             b8 background, Buf *out, char *err,
+                             size_t err_cap) {
     if (!arg_cstr(cmd, g_shell_io.command, sizeof g_shell_io.command, "command",
                   err, err_cap))
         return false;
@@ -1480,6 +1495,14 @@ static b8 shell_capture_page(Str cmd, size_t offset, size_t limit,
     }
 
     spill_open(&g_shell_io.spill, "bash", "log", cmd);
+    if (background && g_shell_io.spill.fd < 0) {
+        Str dir = spill_dir();
+        snprintf(err, err_cap,
+                 "cannot start a background job: no log file could be made "
+                 "in %.*s",
+                 (i32)dir.n, dir.p);
+        return false;
+    }
     ShellPage pg = {.out = out,
                     .cmd = cmd,
                     .first = offset - 1,
@@ -1559,11 +1582,45 @@ static b8 tool_bash(Str args, Arena *scratch, Buf *out, char *err,
                  "is waited out");
         return false;
     }
+    const JVal *bg = json_get(j, STR("background"));
+    if (bg && bg->type != J_NULL && bg->type != J_BOOL) {
+        snprintf(err, err_cap, "background must be true or false");
+        return false;
+    }
+    b8 background = bg && bg->type == J_BOOL && bg->u.b;
+    if (background && g_tools.shell.timeout_ms <= 0) {
+        snprintf(err, err_cap,
+                 "background is unavailable in this session: every command "
+                 "is waited out");
+        return false;
+    }
+    if (background && g_tools.call.audience == TOOL_FOR_SUB) {
+        snprintf(err, err_cap,
+                 "background is unavailable to a subagent, which cannot "
+                 "follow a job");
+        return false;
+    }
+    if (background && want && want->type != J_NULL) {
+        snprintf(err, err_cap,
+                 "give background or timeout_ms, not both: background starts "
+                 "the job at once");
+        return false;
+    }
+    if (background && !job_slot_free()) {
+        snprintf(err, err_cap,
+                 "all %d job slots are taken; call job with action=\"list\" "
+                 "to see them, then read a finished job's output or kill "
+                 "one before starting another",
+                 AGENT_MAX_JOBS);
+        return false;
+    }
     if (!arg_wait_ms(j, (size_t)g_tools.shell.timeout_ms,
                      (size_t)g_tools.shell.timeout_ms, &timeout, err, err_cap))
         return false;
     b8 round_cut = false;
-    if (timeout) {
+    if (background) {
+        timeout = 1;
+    } else if (timeout) {
         size_t round_ms = shell_round_wait_ms(timeout, &round_cut);
         if (round_ms < SHELL_ROUND_MIN_MS) round_ms = SHELL_ROUND_MIN_MS;
         round_cut = round_cut && round_ms < timeout;
@@ -1575,9 +1632,92 @@ static b8 tool_bash(Str args, Arena *scratch, Buf *out, char *err,
         cls = SHELL_WRITES;
     if (cls == SHELL_READS_INSIDE) sandbox_prepare(scratch);
     return shell_capture_page(command, offset, limit, (i32)timeout, round_cut,
-                              cls, out, err, err_cap);
+                              cls, background, out, err, err_cap);
 }
 
+
+static void job_await(Job *job, size_t wait_ms, b8 *interrupted, b8 *yielded) {
+    f64 started = agent_now_seconds();
+    f64 exited = 0.0;
+    f64 grace = wait_ms ? (f64)JOB_DRAIN_MS : 0.0;
+    for (;;) {
+        job_refresh(job);
+        if (!job->running) {
+            if (job->drained) break;
+            if (exited <= 0.0) exited = agent_now_seconds();
+            if ((agent_now_seconds() - exited) * 1000.0 >= grace) break;
+        } else if (g_tools.shell.interrupt && *g_tools.shell.interrupt) {
+            *interrupted = true;
+            job_signal(job);
+            break;
+        } else if (shell_yield()) {
+            *yielded = true;
+            break;
+        } else if ((agent_now_seconds() - started) * 1000.0 >= (f64)wait_ms) {
+            break;
+        }
+        poll(NULL, 0, SHELL_POLL_MS);
+        if (g_tools.shell.idle) g_tools.shell.idle(g_tools.shell.idle_ud);
+    }
+}
+
+static b8 job_any_unread(void) {
+    for (size_t i = 0; i < AGENT_MAX_JOBS; i++)
+        if (g_tools.job.jobs[i].id && !g_tools.job.jobs[i].reported)
+            return true;
+    return false;
+}
+
+static Job *job_ended_unread(void) {
+    Job *first = NULL;
+    for (size_t i = 0; i < AGENT_MAX_JOBS; i++) {
+        Job *j = &g_tools.job.jobs[i];
+        if (!j->id || j->reported) continue;
+        job_refresh(j);
+        if (j->running) continue;
+        if (!first || j->ended < first->ended) first = j;
+    }
+    return first;
+}
+
+static Job *job_await_any(size_t wait_ms, b8 *interrupted, b8 *yielded) {
+    f64 started = agent_now_seconds();
+    for (;;) {
+        Job *ended = job_ended_unread();
+        if (ended) return ended;
+        if (g_tools.shell.interrupt && *g_tools.shell.interrupt) {
+            *interrupted = true;
+            return NULL;
+        }
+        if (shell_yield()) {
+            *yielded = true;
+            return NULL;
+        }
+        if ((agent_now_seconds() - started) * 1000.0 >= (f64)wait_ms)
+            return NULL;
+        poll(NULL, 0, SHELL_POLL_MS);
+        if (g_tools.shell.idle) g_tools.shell.idle(g_tools.shell.idle_ud);
+    }
+}
+
+static void job_put_none_ended(Buf *out, f64 started, b8 yielded,
+                               b8 round_cut) {
+    char age[16];
+    elapsed_text(started, agent_now_seconds(), age, sizeof age);
+    buf_putf(out, "[no job ended in %s; still running: ", age);
+    size_t named = 0;
+    for (size_t i = 0; i < AGENT_MAX_JOBS; i++) {
+        Job *j = &g_tools.job.jobs[i];
+        if (!j->id || !j->running) continue;
+        buf_putf(out, "%sjob %u", named ? ", " : "", j->id);
+        named++;
+    }
+    char spent[96];
+    buf_puts(out, yielded     ? STR("; stopped waiting for a user message")
+                  : round_cut ? str_c(round_cut_suffix(spent, sizeof spent))
+                              : STR(""));
+    buf_putc(out, ']');
+}
 
 static b8 tool_job(Str args, Arena *scratch, Buf *out, char *err,
                    size_t err_cap) {
@@ -1610,53 +1750,57 @@ static b8 tool_job(Str args, Arena *scratch, Buf *out, char *err,
         return buf_ok(out) && out->n <= AGENT_TOOL_RESULT_BYTES;
     }
 
-    Job *job = job_find((u32)id);
-    if (!job) {
-        snprintf(err, err_cap,
-                 "no job %zu in this session; call job with "
-                 "action=\"list\" to see the ones there are",
-                 id);
-        return false;
-    }
-
     b8 kill_it = str_eq(action, STR("kill"));
     if (!kill_it && !str_eq(action, STR("wait"))
         && !str_eq(action, STR("poll"))) {
         snprintf(err, err_cap, "action must be list, poll, wait or kill");
         return false;
     }
-    if (str_eq(action, STR("poll"))) wait_ms = 0;
+    if (!id && !str_eq(action, STR("wait"))) {
+        snprintf(err, err_cap, "%.*s needs an id; only wait works without one",
+                 (i32)action.n, action.p);
+        return false;
+    }
+    if (!id && !job_any_unread()) {
+        snprintf(err, err_cap,
+                 "no job is running or holds unread output; call job with "
+                 "action=\"list\" to see the jobs there are");
+        return false;
+    }
 
     b8 interrupted = false;
     b8 yielded = false;
     b8 round_cut = false;
-    if (kill_it) {
-        job_signal(job);
-    } else {
+    Job *job = NULL;
+    if (!id) {
         wait_ms = shell_round_wait_ms(wait_ms, &round_cut);
         f64 started = agent_now_seconds();
-        f64 exited = 0.0;
-
-        f64 grace = wait_ms ? (f64)JOB_DRAIN_MS : 0.0;
-        for (;;) {
-            job_refresh(job);
-            if (!job->running) {
-                if (job->drained) break;
-                if (exited <= 0.0) exited = agent_now_seconds();
-                if ((agent_now_seconds() - exited) * 1000.0 >= grace) break;
-            } else if (g_tools.shell.interrupt && *g_tools.shell.interrupt) {
-                interrupted = true;
-                job_signal(job);
-                break;
-            } else if (shell_yield()) {
-                yielded = true;
-                break;
-            } else if ((agent_now_seconds() - started) * 1000.0
-                       >= (f64)wait_ms) {
-                break;
+        job = job_await_any(wait_ms, &interrupted, &yielded);
+        if (!job) {
+            g_tools.execution = (ToolExecution){.pending = true};
+            job_put_none_ended(out, started, yielded, round_cut);
+            if (interrupted) {
+                g_tools.execution.exit_code = 130;
+                buf_puts(out, STR("\n[interrupted]"));
             }
-            poll(NULL, 0, SHELL_POLL_MS);
-            if (g_tools.shell.idle) g_tools.shell.idle(g_tools.shell.idle_ud);
+            return buf_ok(out) && out->n <= AGENT_TOOL_RESULT_BYTES;
+        }
+        job_await(job, 1, &interrupted, &yielded);
+    } else {
+        job = job_find((u32)id);
+        if (!job) {
+            snprintf(err, err_cap,
+                     "no job %zu in this session; call job with "
+                     "action=\"list\" to see the ones there are",
+                     id);
+            return false;
+        }
+        if (kill_it) {
+            job_signal(job);
+        } else {
+            if (str_eq(action, STR("poll"))) wait_ms = 0;
+            wait_ms = shell_round_wait_ms(wait_ms, &round_cut);
+            job_await(job, wait_ms, &interrupted, &yielded);
         }
     }
 
@@ -3343,7 +3487,7 @@ static Str bash_description(Arena *persist, i32 shell_timeout_ms,
                      "Commands run without a terminal, so anything that "
                      "prompts for input, sudo included, fails rather than "
                      "waits. "));
-    if (shell_timeout_ms > 0)
+    if (shell_timeout_ms > 0) {
         buf_puts(
             &b,
             STR("A command still running after the deadline is not "
@@ -3356,9 +3500,15 @@ static Str bash_description(Arena *persist, i32 shell_timeout_ms,
                     AGENT_ROUND_WAIT_S) " seconds of "
                                         "waiting; a command still running when that time "
                                         "is used up becomes a job."));
-    else
+        buf_putf(&b,
+                 " Set background to true to start a long command, such as "
+                 "a build, a test suite or a server, as a job right away. Up "
+                 "to %d jobs can run at once; a start beyond that is refused.",
+                 AGENT_MAX_JOBS);
+    } else {
         buf_puts(&b, STR("There is no time limit: every command is waited "
                          "out."));
+    }
     return buf_ok(&b) ? buf_finish(&b) : (Str){0};
 }
 
@@ -3416,12 +3566,14 @@ void tools_init(ToolRegistry *r, Arena *persist, Arena *scratch,
         r->name = NULL;
         return;
     }
-    char timeout_schema[256] = "";
+    char timeout_schema[512] = "";
     if (shell_timeout_ms > 0)
         snprintf(timeout_schema, sizeof timeout_schema,
                  ",\"timeout_ms\":{\"type\":\"integer\",\"minimum\":1,"
                  "\"maximum\":%d,\"description\":\"how long to wait before "
-                 "the command becomes a job, in milliseconds; at most %d\"}",
+                 "the command becomes a job, in milliseconds; at most %d\"},"
+                 "\"background\":{\"type\":\"boolean\",\"description\":"
+                 "\"run the command as a job from the start\"}",
                  shell_timeout_ms, shell_timeout_ms);
     int schema_n =
         snprintf(bash_schema, 1024,
@@ -3552,18 +3704,20 @@ void tools_init(ToolRegistry *r, Arena *persist, Arena *scratch,
         "\"required\":[\"steps\"],\"additionalProperties\":false}",
         NULL);
     ADD("job",
-        "Follow a command bash detached because it outran its "
-        "deadline. Each call returns the output since the last one and says "
+        "Follow a command bash runs as a job: one started with background, "
+        "or one that outran its deadline. Each call returns the output since the last one and says "
         "whether the job is still running. Set timeout_ms to how long the "
         "job is worth waiting for this time; a job that outlasts the wait is "
-        "reported as still running. A job that ends is named in the next "
+        "reported as still running. Call wait without an id to wait for "
+        "whichever job ends first; call it again for the next one. A job "
+        "that ends is named in the next "
         "tool result, so do other work in between, and wait again when "
         "nothing else is left. The calls in one response share " TOOLS_TEXT(
             AGENT_ROUND_WAIT_S) " seconds of waiting, so put one "
                                 "long wait in each response. Job ids last for this session only.",
         "Follow a background command", BOTH, TOOL_APPROVAL_NONE,
         "{\"type\":\"object\",\"properties\":{"
-        "\"id\":{\"type\":\"integer\",\"description\":\"the job to act on; omit to list\"},"
+        "\"id\":{\"type\":\"integer\",\"description\":\"the job to act on; omit to list, or with wait to wait for whichever job ends first\"},"
         "\"action\":{\"type\":\"string\",\"enum\":[\"list\",\"poll\",\"wait\",\"kill\"],"
         "\"description\":\"default wait with an id, list without one; poll returns at once\"},"
         "\"timeout_ms\":{\"type\":\"integer\",\"description\":\"how long to wait "

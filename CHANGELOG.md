@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- The model can start a shell command as a background job right away, with
+  `background` on `bash`, and run up to 8 jobs at once. When all 8 slots
+  are taken, a new background start is refused instead of being waited
+  out.
+- `job` with `action` set to `wait` and no id waits for whichever job ends
+  first.
+
 ## [0.13.0] - 2026-12-04
 
 ### Added
