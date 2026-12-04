@@ -285,6 +285,32 @@ void media_describe(char *out, size_t cap, const MediaSet *m, size_t id) {
         snprintf(out, cap, "%.*s - %s", (i32)kind.n, kind.p, size);
 }
 
+b8 media_tag_at(Str text, size_t i, size_t max_num, size_t *num, size_t *len) {
+    static const Str lead = {"[Image #", 8};
+    if (i + lead.n >= text.n || memcmp(text.p + i, lead.p, lead.n))
+        return false;
+    size_t j = i + lead.n, n = 0;
+    while (j < text.n && text.p[j] >= '0' && text.p[j] <= '9') {
+        n = n * 10 + (size_t)(text.p[j++] - '0');
+        if (n > max_num) return false;
+    }
+    if (j == i + lead.n || j >= text.n || text.p[j] != ']' || !n) return false;
+    *num = n;
+    *len = j + 1 - i;
+    return true;
+}
+
+size_t media_tags_end(Str text, size_t max_num) {
+    size_t at = 0, num, len;
+    for (size_t seen = 0;
+         seen < max_num && media_tag_at(text, at, max_num, &num, &len);
+         seen++) {
+        at += len;
+        while (at < text.n && text.p[at] == ' ') at++;
+    }
+    return at;
+}
+
 static b8 media_cache_leaves_half_free(const Arena *a, size_t need) {
     size_t left = a->cap - a->off;
     return need <= left && left - need >= a->cap / 2;

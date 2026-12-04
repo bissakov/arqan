@@ -2888,11 +2888,13 @@ static Str preview_line(Arena *a, Str s) {
 }
 
 static Str escape_command_prefix(Arena *a, Str s) {
-    if (!s.n || (s.p[0] != '/' && s.p[0] != '!')) return s;
+    size_t at = media_tags_end(s, AGENT_MAX_MEDIA_PER_TURN);
+    if (at >= s.n || (s.p[at] != '/' && s.p[at] != '!')) return s;
     Buf b;
     buf_init(&b, a, s.n + 2);
+    buf_put(&b, s.p, at);
     buf_putc(&b, '\\');
-    buf_puts(&b, s);
+    buf_puts(&b, str_drop(s, at));
     return buf_ok(&b) ? buf_finish(&b) : s;
 }
 
@@ -3251,23 +3253,6 @@ static b8 draft_names_image(Str draft, size_t num) {
     return false;
 }
 
-
-static b8 image_tag_at(Str text, size_t i, size_t pending_n, size_t *num,
-                       size_t *len) {
-    static const Str lead = {"[Image #", 8};
-    if (i + lead.n >= text.n || memcmp(text.p + i, lead.p, lead.n))
-        return false;
-    size_t j = i + lead.n, n = 0;
-    while (j < text.n && text.p[j] >= '0' && text.p[j] <= '9') {
-        n = n * 10 + (size_t)(text.p[j++] - '0');
-        if (n > pending_n) return false;
-    }
-    if (j == i + lead.n || j >= text.n || text.p[j] != ']' || !n) return false;
-    *num = n;
-    *len = j + 1 - i;
-    return true;
-}
-
 static void pending_drop_unnamed(Agent *ag, Str carried) {
     if (!ag->pending_n || !tui_is_fullscreen()) return;
     size_t mark = ag->scratch->off;
@@ -3298,7 +3283,7 @@ static void pending_drop_unnamed(Agent *ag, Str carried) {
     buf_init(&b, ag->scratch, draft.n + 32);
     for (size_t i = 0; i < draft.n; i++) {
         size_t num, len;
-        if (!image_tag_at(draft, i, ag->pending_n, &num, &len)) {
+        if (!media_tag_at(draft, i, ag->pending_n, &num, &len)) {
             buf_putc(&b, draft.p[i]);
             continue;
         }
@@ -3410,18 +3395,6 @@ static void attach_image(Agent *ag, Str path, Str carried) {
 }
 
 
-static size_t pending_prefix(const Agent *ag, const char *line, size_t n) {
-    Str text = {line, n};
-    size_t at = 0;
-    while (at < n) {
-        size_t num, len;
-        if (!image_tag_at(text, at, ag->pending_n, &num, &len)) break;
-        at += len;
-        while (at < n && line[at] == ' ') at++;
-    }
-    return at < n && (line[at] == '/' || line[at] == '!') ? at : 0;
-}
-
 static Str turn_bind_images(Agent *ag, Str text, size_t *off, size_t *count) {
     *off = *count = 0;
     if (!ag->pending_n) return str_dup(ag->persist, text);
@@ -3430,7 +3403,7 @@ static Str turn_bind_images(Agent *ag, Str text, size_t *off, size_t *count) {
     b8 named[AGENT_MAX_MEDIA_PER_TURN] = {0};
     for (size_t i = 0; i < text.n; i++) {
         size_t num, len;
-        if (!image_tag_at(text, i, ag->pending_n, &num, &len)) continue;
+        if (!media_tag_at(text, i, ag->pending_n, &num, &len)) continue;
         named[num - 1] = true;
         i += len - 1;
     }
@@ -3456,7 +3429,7 @@ static Str turn_bind_images(Agent *ag, Str text, size_t *off, size_t *count) {
     b8 appended[AGENT_MAX_MEDIA_PER_TURN] = {0};
     for (size_t i = 0; i < text.n; i++) {
         size_t num, len;
-        if (!image_tag_at(text, i, ag->pending_n, &num, &len)) {
+        if (!media_tag_at(text, i, ag->pending_n, &num, &len)) {
             buf_putc(&b, text.p[i]);
             continue;
         }
@@ -6963,24 +6936,24 @@ i32 main(i32 argc, char **argv) {
             continue;
         }
 
-        if (agent.pending_n) {
-            size_t skip = pending_prefix(&agent, line, ln);
-            if (skip) {
-                if (skip <= sizeof shed) {
-                    memcpy(shed, line, skip);
-                    shed_n = skip;
-                }
-                memmove(line, line + skip, ln - skip + 1);
-                ln -= skip;
-            }
-        }
-        b8 escaped =
-            ln >= 2 && line[0] == '\\' && (line[1] == '/' || line[1] == '!');
+        size_t lead = media_tags_end((Str){line, ln}, AGENT_MAX_MEDIA_PER_TURN);
+        b8 escaped = lead + 2 <= ln && line[lead] == '\\'
+                     && (line[lead + 1] == '/' || line[lead + 1] == '!');
         if (escaped) {
-            memmove(line, line + 1, ln);
+            memmove(line + lead, line + lead + 1, ln - lead);
             ln--;
             goto send_message;
-        } else if (line[0] == '!') {
+        }
+        size_t skip = media_tags_end((Str){line, ln}, agent.pending_n);
+        if (skip && skip < ln && (line[skip] == '/' || line[skip] == '!')) {
+            if (skip <= sizeof shed) {
+                memcpy(shed, line, skip);
+                shed_n = skip;
+            }
+            memmove(line, line + skip, ln - skip + 1);
+            ln -= skip;
+        }
+        if (line[0] == '!') {
             run_shell(&agent, (Str){line + 1, ln - 1});
             continue;
         }

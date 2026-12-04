@@ -6744,8 +6744,10 @@ static void paste_byte(i32 c) {
     char run[PASTE_RUN_MAX];
     size_t run_n = paste_run(c, &g_tui.paste_cr, run);
     if (!run_n) return;
-    if (g_tui.input_cur == 0 && run_n == 1
-        && (run[0] == '/' || run[0] == '!')) {
+    if (run_n == 1 && (run[0] == '/' || run[0] == '!')
+        && media_tags_end((Str){g_bulk.input, g_tui.input_cur},
+                          AGENT_MAX_MEDIA_PER_TURN)
+               == g_tui.input_cur) {
         run[1] = run[0];
         run[0] = '\\';
         run_n = 2;
@@ -7370,10 +7372,15 @@ static void busy_submit(void) {
                 STR("a message is already queued; " TUI_KEY_ESC " cancels it"));
             return;
         }
-        b8 escaped = g_tui.input_n >= 2 && g_bulk.input[0] == '\\'
-                     && (g_bulk.input[1] == '/' || g_bulk.input[1] == '!');
+        size_t lead = media_tags_end((Str){g_bulk.input, g_tui.input_n},
+                                     AGENT_MAX_MEDIA_PER_TURN);
+        b8 escaped =
+            lead + 2 <= g_tui.input_n && g_bulk.input[lead] == '\\'
+            && (g_bulk.input[lead + 1] == '/' || g_bulk.input[lead + 1] == '!');
         size_t skip = escaped ? 1 : 0;
-        memcpy(g_bulk.queued, g_bulk.input + skip, g_tui.input_n - skip);
+        memcpy(g_bulk.queued, g_bulk.input, lead);
+        memcpy(g_bulk.queued + lead, g_bulk.input + lead + skip,
+               g_tui.input_n - lead - skip);
         g_tui.queued_n = g_tui.input_n - skip;
         if (g_tui.hist)
             history_add(g_tui.hist, (Str){g_bulk.input, g_tui.input_n});

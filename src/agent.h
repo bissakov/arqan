@@ -1525,6 +1525,9 @@ size_t media_keep(MediaSet *m, size_t base, const size_t *ids, size_t n);
 
 void media_describe(char *out, size_t cap, const MediaSet *m, size_t id);
 
+b8 media_tag_at(Str text, size_t i, size_t max_num, size_t *num, size_t *len);
+size_t media_tags_end(Str text, size_t max_num);
+
 void media_write_openai(Buf *b, const MediaSet *m, size_t id);
 void media_write_anthropic(Buf *b, const MediaSet *m, size_t id);
 void mcp_set_media(MediaSet *m);
