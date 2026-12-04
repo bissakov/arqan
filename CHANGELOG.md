@@ -38,6 +38,9 @@
   replaced that job's log. The job's result then named the new run's log,
   and freeing the job's slot deleted it. Each job now keeps a log of its
   own.
+- An image attached with Ctrl-V, `/attach` or the `@` picker put its
+  `[Image #N]` tag at the end of the message. The tag now goes where the
+  cursor is.
 - With an image attached, a line pasted after its `[Image #n]` marker ran
   as a command when it started with `/` or `!`. It is now escaped, as a
   paste at the start of the composer is. A `\` typed after the marker now

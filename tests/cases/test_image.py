@@ -476,6 +476,87 @@ def test_ctrl_v_keeps_what_was_already_typed(ctx):
     assert len(openai_images(body)) == 1, content
 
 
+def test_ctrl_v_puts_the_marker_at_the_cursor(ctx):
+    """Regression: the marker went to the end of the draft wherever the
+    cursor was, so an image could not sit beside the text it belongs to."""
+    path = clipboard(ctx, png(4, 3))
+    ctx.scenario("text=seen")
+    s = ctx.spawn(PATH=path)
+    s.type("look then reply").sync()
+    s.key(*["left"] * len(" then reply")).sync()
+    s.key("ctrl-v")
+    s.wait_text("attached [Image #1]")
+    wait_composer(s, "look [Image #1] then reply")
+    s.type("!").sync()
+    wait_composer(s, "look [Image #1]! then reply")
+    s.key("enter")
+    s.wait_text("seen")
+    s.wait_turn_done()
+
+    body = ctx.mock.requests[-1]
+    content = body["messages"][-1]["content"]
+    assert content[0]["text"] == "look [Image #1]! then reply", content
+    assert len(openai_images(body)) == 1, content
+
+
+def test_ctrl_v_puts_the_marker_at_the_end_of_a_line(ctx):
+    """A marker at the end of a line stays on that line, before the break."""
+    path = clipboard(ctx, png(4, 3))
+    ctx.scenario("text=seen")
+    s = ctx.spawn(PATH=path)
+    s.paste("first\nsecond")
+    s.sync()
+    s.key(*["left"] * len("\nsecond")).sync()
+    s.key("ctrl-v")
+    s.wait_text("attached [Image #1]")
+    s.wait_for(lambda t: s.composer_body(2) == ["first [Image #1]", "second"],
+               "the marker at the end of the first line")
+    s.key("enter")
+    s.wait_text("seen")
+    s.wait_turn_done()
+
+    body = ctx.mock.requests[-1]
+    content = body["messages"][-1]["content"]
+    assert content[0]["text"] == "first [Image #1]\nsecond", content
+
+
+def test_a_second_image_above_the_first_keeps_its_number(ctx):
+    """Numbers follow the order of attaching, which is the order of the image
+    blocks, so a marker placed earlier in the text keeps the later number."""
+    path = clipboard(ctx, png(4, 3))
+    ctx.scenario("text=seen")
+    s = ctx.spawn(PATH=path)
+    s.type("top bottom").sync()
+    s.key("ctrl-v")
+    wait_composer(s, "top bottom [Image #1]")
+    s.key("home").sync()
+    s.key(*["right"] * len("top")).sync()
+    s.key("ctrl-v")
+    s.wait_text("attached [Image #2]")
+    wait_composer(s, "top [Image #2] bottom [Image #1]")
+    s.key("enter")
+    s.wait_text("seen")
+    s.wait_turn_done()
+
+    body = ctx.mock.requests[-1]
+    content = body["messages"][-1]["content"]
+    assert content[0]["text"] == "top [Image #2] bottom [Image #1]", content
+    assert len(openai_images(body)) == 2, content
+
+
+def test_a_picked_image_lands_where_its_path_was(ctx):
+    """The picker takes the path out of the middle of a draft, and the marker
+    goes in its place rather than at the end."""
+    shot(ctx)
+    s = ctx.spawn()
+    s.type("look at then reply").sync()
+    s.key(*["left"] * len(" then reply")).sync()
+    s.type(" @sho").sync()
+    s.key("tab")
+    s.wait_text("attached [Image #1] shot.png - png 4x3")
+    wait_composer(s, "look at [Image #1] then reply")
+
+
 def test_attach_with_no_path_reads_the_clipboard(ctx):
     """The command and the key are one path: no argument means the clipboard."""
     path = clipboard(ctx, png(6, 5))
