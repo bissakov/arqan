@@ -1186,6 +1186,8 @@ void spill_finish(Spill *s, Buf *out, b8 keep);
 b8 spill_close(Spill *s, char *path, size_t path_cap, size_t *written);
 void spill_note(Buf *out, const char *path, size_t written, b8 full);
 i32 spill_release(Spill *s, char *path, size_t path_cap, size_t *written);
+b8 spill_move(char *path, size_t path_cap, const char *tool, const char *ext,
+              Str key);
 
 void spill_size_text(char *z, size_t cap, size_t n);
 b8 spill_path_ours(const char *resolved);
