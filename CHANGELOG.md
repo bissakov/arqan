@@ -11,6 +11,17 @@
 - `job` with `action` set to `wait` and no id waits for whichever job ends
   first.
 
+### Removed
+
+- Thinking budgets. Reasoning is set by effort levels only. `/model` no
+  longer offers "Token budgets", and Alt-T, `/reasoning` and `/settings`
+  step only the efforts. `thinking_budgets` and `thinking_budget` in a
+  model profile are ignored, and no request carries Anthropic's
+  `budget_tokens`. A reasoning template no longer replaces
+  `$thinking_budget`; write the number in the template instead. The status
+  line has no thinking budget field, and a saved `status_fields` still
+  shows the same fields.
+
 ### Fixed
 
 - Running a command again while an earlier run of it was still a job

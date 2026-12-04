@@ -224,9 +224,8 @@ static void say_busy(const char *what) {
 }
 
 static void show_reasoning(const Config *cfg) {
-    b8 has_levels = (cfg->reasoning_efforts.n || cfg->thinking_budgets.n)
-                    && !cfg->reasoning_template.n;
-    tui_set_reasoning(cfg->reasoning_effort, cfg->thinking_budget, has_levels);
+    tui_set_reasoning(cfg->reasoning_effort,
+                      cfg->reasoning_efforts.n && !cfg->reasoning_template.n);
 }
 
 static void on_reason(Str delta, void *ud) {
@@ -1298,7 +1297,6 @@ static b8 task_send_record(Agent *ag, i32 fd, const Config *cfg, Str sys,
     rec_str(&b, "base_url", cfg->base_url);
     rec_str(&b, "api_key", cfg->api_key);
     rec_str(&b, "effort", cfg->reasoning_effort);
-    rec_str(&b, "budget", cfg->thinking_budget);
     rec_str(&b, "template", cfg->reasoning_template);
     rec_str(&b, "disable_tools", cfg->disable_tools);
     buf_putf(&b, ",\"api\":%d,\"mode\":%d", (i32)cfg->api, (i32)cfg->mode);
@@ -2563,15 +2561,11 @@ static Str help_build(Agent *ag) {
     buf_putf(&b, "- reasoning effort: %.*s\n",
              (i32)(cfg->reasoning_effort.n ? cfg->reasoning_effort.n : 3u),
              cfg->reasoning_effort.n ? cfg->reasoning_effort.p : "off");
-    buf_putf(&b, "- thinking budget: %.*s\n",
-             (i32)(cfg->thinking_budget.n ? cfg->thinking_budget.n : 3u),
-             cfg->thinking_budget.n ? cfg->thinking_budget.p : "off");
 
     static const char *const status_names[TUI_STATUS_N] = {
         "state",
         "model",
         "reasoning effort",
-        "thinking budget",
         "mode",
         "provider",
         "working directory",
@@ -3609,60 +3603,41 @@ static b8 edit_model_profile(Config *cfg, Str provider, Str model,
     model_profile_load(&old, provider, model, scratch, scratch);
     char window[32] = {0};
     char efforts[AGENT_MAX_REASONING_LIST + 1] = {0};
-    char budgets[AGENT_MAX_REASONING_LIST + 1] = {0};
     char effort[AGENT_MAX_REASONING_LIST + 1] = {0};
-    char budget[AGENT_MAX_REASONING_LIST + 1] = {0};
     char templ[AGENT_MAX_REASONING_TEMPLATE + 1] = {0};
     if (old.context_window)
         snprintf(window, sizeof window, "%zu", old.context_window);
     const TuiCmd modes[] = {
-        {STR("Off"), STR("Send no reasoning fields, and forget the lists")},
+        {STR("Off"), STR("Send no reasoning fields, and forget the efforts")},
         {STR("Named efforts"), STR("Choose from user-defined string values")},
-        {STR("Token budgets"), STR("Choose from user-defined token counts")},
         {STR("Custom JSON"), STR("Add a user-defined request object")},
     };
-    size_t mode = old.reasoning_template.n  ? 3
-                  : old.reasoning_effort.n  ? 1
-                  : old.thinking_budget.n   ? 2
+    size_t mode = old.reasoning_template.n  ? 2
                   : old.reasoning_efforts.n ? 1
-                  : old.thinking_budgets.n  ? 2
                                             : 0;
     if (!tui_ask_edit(STR("context window (tokens; empty is unknown)"), true,
                       window, sizeof window)
-        || !tui_pick(STR("reasoning control for this model"), modes, 4,
+        || !tui_pick(STR("reasoning control for this model"), modes, 3,
                      TUI_PICK_FIRST, mode, &mode))
         return false;
     if (mode == 1) {
         profile_text(efforts, sizeof efforts, old.reasoning_efforts);
         profile_text(effort, sizeof effort, old.reasoning_effort);
-        profile_text(budgets, sizeof budgets, old.thinking_budgets);
         if (!tui_ask_edit(STR("reasoning efforts (comma separated)"), false,
                           efforts, sizeof efforts)
             || !tui_ask_edit(STR("active effort (empty is Off)"), true, effort,
                              sizeof effort))
             return false;
     } else if (mode == 2) {
-        profile_text(budgets, sizeof budgets, old.thinking_budgets);
-        profile_text(budget, sizeof budget, old.thinking_budget);
-        profile_text(efforts, sizeof efforts, old.reasoning_efforts);
-        if (!tui_ask_edit(STR("thinking budgets (comma separated)"), false,
-                          budgets, sizeof budgets)
-            || !tui_ask_edit(STR("active budget (empty is Off)"), true, budget,
-                             sizeof budget))
-            return false;
-    } else if (mode == 3) {
         profile_text(templ, sizeof templ, old.reasoning_template);
         if (!tui_ask_edit(STR("request JSON object"), false, templ,
                           sizeof templ))
             return false;
         if (!reasoning_template_ok(str_c(templ), scratch)) return false;
         profile_text(efforts, sizeof efforts, old.reasoning_efforts);
-        profile_text(budgets, sizeof budgets, old.thinking_budgets);
     }
     ModelProfile p = {.reasoning_efforts = str_c(efforts),
-                      .thinking_budgets = str_c(budgets),
                       .reasoning_effort = str_c(effort),
-                      .thinking_budget = str_c(budget),
                       .reasoning_template = str_c(templ),
                       .configured = true};
     if (window[0]) {
@@ -4489,9 +4464,7 @@ static b8 delete_endpoint(Config *cfg, const Endpoints *eps, size_t i,
         cfg->base_url_set = false;
         cfg->model_set = false;
         cfg->reasoning_efforts = (Str){0};
-        cfg->thinking_budgets = (Str){0};
         cfg->reasoning_effort = (Str){0};
-        cfg->thinking_budget = (Str){0};
         cfg->reasoning_template = (Str){0};
         show_reasoning(cfg);
         tui_set_setup(true);
@@ -4621,7 +4594,6 @@ enum {
     SET_MODE,
     SET_MAX_TOKENS,
     SET_EFFORT,
-    SET_BUDGET,
     SET_PERMISSIONS,
     SET_RESUME_LAST,
     SET_COMPACT,
@@ -4706,7 +4678,6 @@ static size_t statusline_build(void *ud) {
         STR("State"),
         STR("Model"),
         STR("Reasoning effort"),
-        STR("Thinking budget"),
         STR("Mode"),
         STR("Provider"),
         STR("Working directory"),
@@ -4720,7 +4691,6 @@ static size_t statusline_build(void *ud) {
         STR("Current ready, thinking, or error state"),
         STR("Model used for the next request"),
         STR("Active reasoning effort when configured"),
-        STR("Active thinking budget when configured"),
         STR("Build or Plan mode"),
         STR("Active provider name or endpoint host"),
         STR("Current project directory"),
@@ -4749,11 +4719,9 @@ static void statusline_act(void *ud, size_t row, i32 delta) {
     size_t mark = v->scratch->off;
     TuiStatusItem item = (TuiStatusItem)row;
     tui_set_status_visible(item, !tui_status_visible(item));
-    u64 mask = 0;
-    for (size_t i = 0; i < TUI_STATUS_N; i++)
-        if (tui_status_visible((TuiStatusItem)i)) mask |= (u64)1 << i;
     char value[32];
-    snprintf(value, sizeof value, "%llu", (unsigned long long)mask);
+    snprintf(value, sizeof value, "%llu",
+             (unsigned long long)tui_status_fields());
     remember_ui(v->scratch, CONF_STATUS_FIELDS, str_c(value));
     v->scratch->off = mark;
 }
@@ -4898,21 +4866,17 @@ static Str list_step(Str list, Str current, i32 dir) {
     return pos ? opt[(size_t)pos] : (Str){0};
 }
 
-static b8 remember_reasoning(Config *cfg, Arena *scratch, b8 effort,
-                             Str value) {
+static b8 remember_reasoning(Config *cfg, Arena *scratch, Str effort) {
     if (!cfg->provider.n) return false;
     size_t mark = scratch->off;
     ModelProfile p;
     model_profile_load(&p, cfg->provider, cfg->model, scratch, scratch);
-    if (!p.configured || !config_set_reasoning(cfg, effort, value)) {
+    if (!p.configured || !config_set_reasoning(cfg, effort)) {
         scratch->off = mark;
         return false;
     }
     show_reasoning(cfg);
-    if (effort)
-        p.reasoning_effort = value;
-    else
-        p.thinking_budget = value;
+    p.reasoning_effort = effort;
     b8 ok = model_profile_save(cfg->provider, cfg->model, &p, scratch);
     scratch->off = mark;
     return ok;
@@ -4927,25 +4891,20 @@ static i32 step_direction(Str arg) {
 
 static void step_reasoning(Agent *ag, i32 dir) {
     Config *cfg = ag->cfg;
-    b8 effort = cfg->reasoning_effort.n
-                || (!cfg->thinking_budget.n && cfg->reasoning_efforts.n);
-    Str list = effort ? cfg->reasoning_efforts : cfg->thinking_budgets;
-    if (!list.n) {
+    if (!cfg->reasoning_efforts.n) {
         tui_notice(STR(
             "this model has no reasoning levels; add them with " TUI_KEY_CONFIGURE
             " in /model"));
         return;
     }
-    Str next = list_step(
-        list, effort ? cfg->reasoning_effort : cfg->thinking_budget, dir);
-    b8 remembered = remember_reasoning(cfg, ag->scratch, effort, next);
-    if (!str_eq(effort ? cfg->reasoning_effort : cfg->thinking_budget, next)) {
+    Str next = list_step(cfg->reasoning_efforts, cfg->reasoning_effort, dir);
+    b8 remembered = remember_reasoning(cfg, ag->scratch, next);
+    if (!str_eq(cfg->reasoning_effort, next)) {
         tui_notice(STR("could not change the reasoning level"));
         return;
     }
     Str shown = next.n ? next : STR("off");
-    notice_fmt("%s: %.*s%s", effort ? "reasoning effort" : "thinking budget",
-               (i32)shown.n, shown.p,
+    notice_fmt("reasoning effort: %.*s%s", (i32)shown.n, shown.p,
                remembered ? ""
                           : "; not remembered: could not write provider "
                             "settings");
@@ -5118,16 +5077,6 @@ static size_t settings_build(void *ud) {
                                      &marks[n])};
         n++;
     }
-    if (cfg->thinking_budgets.n && n < SET_MAX_ROWS) {
-        size_t opts = list_options(cfg->thinking_budgets, opt, SET_MAX_OPTIONS);
-        kind[n] = SET_BUDGET;
-        rows[n] =
-            (TuiCmd){setting_value(rows_arena, STR("Thinking budget")),
-                     setting_options(rows_arena, opt, opts,
-                                     list_at(opt, opts, cfg->thinking_budget),
-                                     &marks[n])};
-        n++;
-    }
     v->n = n;
     return n;
 }
@@ -5163,8 +5112,7 @@ static b8 setting_shapes_request(u8 kind) {
         case SET_MAX_TOKENS:
         case SET_SUBAGENTS:
         case SET_SUBAGENT_TASKS:
-        case SET_EFFORT:
-        case SET_BUDGET: return true;
+        case SET_EFFORT: return true;
         default: return false;
     }
 }
@@ -5181,14 +5129,10 @@ static void settings_apply(SettingsView *v, size_t row, i32 delta) {
             cache_guard_cause(&g_cache, CACHE_CAUSE_TOOLS, 0);
             break;
         }
-        case SET_EFFORT:
-        case SET_BUDGET: {
-            b8 is_effort = v->kind[row] == SET_EFFORT;
-            Str next = list_step(
-                is_effort ? cfg->reasoning_efforts : cfg->thinking_budgets,
-                is_effort ? cfg->reasoning_effort : cfg->thinking_budget,
-                delta);
-            if (!remember_reasoning(cfg, scratch, is_effort, next))
+        case SET_EFFORT: {
+            Str next =
+                list_step(cfg->reasoning_efforts, cfg->reasoning_effort, delta);
+            if (!remember_reasoning(cfg, scratch, next))
                 tui_notice(STR(
                     "setting changed but was not remembered: could not write provider settings"));
             break;
@@ -5620,7 +5564,6 @@ static b8 small_config(Config *small, const Config *cfg, Arena *scratch,
                                  manual, scratch))
         return false;
     small->reasoning_effort = (Str){0};
-    small->thinking_budget = (Str){0};
     small->reasoning_template = (Str){0};
     return true;
 }
@@ -6575,8 +6518,7 @@ static i32 task_worker_main(const CliOpts *opts) {
                                json_str(j, STR("api_key")))
         || (model.n && !config_set_model(&cfg, model)))
         return worker_fail("its parent named an endpoint it cannot use");
-    config_set_reasoning(&cfg, true, json_str(j, STR("effort")));
-    config_set_reasoning(&cfg, false, json_str(j, STR("budget")));
+    config_set_reasoning(&cfg, json_str(j, STR("effort")));
     Str templ = json_str(j, STR("template"));
     if (templ.n > AGENT_MAX_REASONING_TEMPLATE)
         return worker_fail("the task record has invalid model settings");

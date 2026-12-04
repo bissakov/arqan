@@ -795,7 +795,7 @@ def test_a_reasoning_template_that_is_not_an_object_is_refused(ctx):
     s.wait_text("context window")
     s.key("enter")
     s.wait_text("Custom JSON")
-    s.key("down", "down", "down", "enter")
+    s.key("down", "down", "enter")
     s.wait_text("request JSON object")
     s.type("[1, 2]").key("enter")
     s.wait_text("reasoning template must be a JSON object")
@@ -803,30 +803,42 @@ def test_a_reasoning_template_that_is_not_an_object_is_refused(ctx):
         ctx.settings(ctx.config_file()), ctx.settings(ctx.config_file())
 
 
-def test_switching_the_reasoning_control_keeps_the_other_list(ctx):
-    """The lists are definitions: choosing one control does not delete them."""
+def test_switching_the_reasoning_control_keeps_the_effort_list(ctx):
+    """The list is a definition: choosing a template does not delete it."""
     s = open_one_provider_picker(
         ctx, model="alpha", models="models=alpha",
         profile='\n[providers.work.models."alpha"]\n'
                 'reasoning_efforts = "low,high"\n'
-                'thinking_budgets = "1024,4096"\n'
-                'thinking_budget = "4096"\n')
+                'reasoning_effort = "high"\n')
     s.key("ctrl-e")
     s.wait_text("context window")
     s.key("enter")
-    s.wait_text("Token budgets")
-    assert "Token budgets" in s.popup_selected(), \
+    s.wait_text("Custom JSON")
+    assert "Named efforts" in s.popup_selected(), \
         "the control in use opens selected"
-    s.key("up", "enter")
-    s.wait_text("reasoning efforts")
-    s.key("enter")                       # keep the list as it stands
-    s.wait_text("active effort")
-    s.type("high").key("enter")
+    s.key("down", "enter")
+    s.wait_text("request JSON object")
+    s.type('{"temperature":1}').key("enter")
     s.wait_text("model settings saved")
     profile = ctx.settings(ctx.config_file())[
         'providers.work.models."alpha"']
     assert profile == {
         "reasoning_efforts": "low,high",
-        "reasoning_effort": "high",
-        "thinking_budgets": "1024,4096",
+        "reasoning_template": '{"temperature":1}',
     }, profile
+
+
+def test_the_reasoning_control_offers_no_token_budgets(ctx):
+    """An old budget list in a profile adds no choice and is not the control
+    in use."""
+    s = open_one_provider_picker(
+        ctx, model="alpha", models="models=alpha",
+        profile='\n[providers.work.models."alpha"]\n'
+                'thinking_budgets = "1024,4096"\n'
+                'thinking_budget = "4096"\n')
+    s.key("ctrl-e")
+    s.wait_text("context window")
+    s.key("enter")
+    s.wait_text("Custom JSON")
+    assert "Token budgets" not in s.text(), s.text()
+    assert "Off" in s.popup_selected(), "a budget is not a control in use"
