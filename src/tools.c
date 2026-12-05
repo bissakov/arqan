@@ -3765,7 +3765,9 @@ void tools_init(ToolRegistry *r, Arena *persist, Arena *scratch,
         "\"maxItems\":20,\"items\":{\"type\":\"object\",\"properties\":{"
         "\"text\":{\"type\":\"string\",\"maxLength\":100},"
         "\"status\":{\"type\":\"string\","
-        "\"enum\":[\"pending\",\"in_progress\",\"done\"]}},"
+        "\"enum\":[\"pending\",\"in_progress\",\"done\"]},"
+        "\"waiting\":{\"type\":\"boolean\",\"description\":\"true on a "
+        "pending item while its background job runs\"}},"
         "\"required\":[\"text\",\"status\"]}}},\"required\":[\"items\"]}",
         todo_run);
     ADD("ask_user",

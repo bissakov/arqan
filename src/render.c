@@ -288,6 +288,10 @@ static void render_todo_row(const TodoList *l, size_t i) {
             tui_write_tool(STR("\u25b8 "));
             tui_write_text(clip(todo_text(l, i), R_LINE_BYTES));
             break;
+        case TODO_WAITING:
+            tui_write_tool(STR("\u25d4 "));
+            tui_write_text(clip(todo_text(l, i), R_LINE_BYTES));
+            break;
         default:
             tui_write_dim(STR("\u25cb "));
             tui_write_text(clip(todo_text(l, i), R_LINE_BYTES));

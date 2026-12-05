@@ -8,11 +8,18 @@ from .test_telemetry import body, events
 
 
 def todo(*items, **kw):
-    """Build a todo call from (text, status) pairs."""
-    args = json.dumps({"items": [{"text": t, "status": s} for t, s in items]})
+    """Build a todo call from (text, status) pairs and waiting() items."""
+    args = json.dumps(
+        {"items": [i if isinstance(i, dict) else {"text": i[0], "status": i[1]}
+                   for i in items]}
+    )
     spec = f"tool=todo:{args}"
     final = kw.get("final")
     return spec + f",final_text={final}" if final else spec
+
+
+def waiting(text, status="pending"):
+    return {"text": text, "status": status, "waiting": True}
 
 
 def tool_names(request):
@@ -166,7 +173,96 @@ def test_two_items_in_progress_are_refused(ctx):
     s.wait_turn_done()
 
     assert ctx.mock.tool_results() == [
-        "ERROR: 2 items are in_progress, work on one"
+        "ERROR: 2 items are in_progress: keep one, and send an item whose "
+        "background job runs as pending with waiting true"
+    ], ctx.mock.tool_results()
+
+
+def test_a_waiting_step_lets_the_next_one_start(ctx):
+    """A step held up by a background job is not the step being worked on."""
+    ctx.scenario(
+        todo(
+            ("read the decoder", "done"),
+            waiting("run the full suite"),
+            ("wire the parser", "in_progress"),
+            ("add a regression case", "pending"),
+            final="all+set",
+        )
+    )
+    s = ctx.spawn()
+    s.submit("do the long thing")
+    s.wait_text("all set")
+    s.wait_turn_done()
+
+    assert ctx.mock.tool_results() == [
+        "4 todos: 1 done, 1 in progress, 1 waiting, 1 pending"
+    ], ctx.mock.tool_results()
+    text = s.text()
+    assert "\u25d4 run the full suite" in text, text
+    assert "\u25b8 wire the parser" in text, text
+    assert "todo 1/4" in s.status_line(), s.status_line()
+
+    s.submit("/todo")
+    s.wait_text("step list")
+    rows = [l for l in s.text().splitlines() if "run the full suite" in l]
+    assert rows and "wait" in rows[-1], s.text()
+
+
+def test_several_steps_can_wait_at_once(ctx):
+    """Only the step in progress is limited to one."""
+    ctx.scenario(
+        todo(
+            waiting("run the full suite"),
+            waiting("run the benchmarks"),
+            ("wire the parser", "in_progress"),
+            final="all+set",
+        )
+    )
+    s = ctx.spawn()
+    s.submit("do the long thing")
+    s.wait_turn_done()
+
+    assert ctx.mock.tool_results() == [
+        "3 todos: 1 in progress, 2 waiting"
+    ], ctx.mock.tool_results()
+
+
+def test_a_step_cannot_be_in_progress_and_waiting(ctx):
+    """Builds without the field read the item as in progress, so two of them
+    would not load there."""
+    ctx.scenario(
+        todo(waiting("run the full suite", "in_progress"), final="understood")
+    )
+    s = ctx.spawn()
+    s.submit("do the long thing")
+    s.wait_turn_done()
+
+    assert ctx.mock.tool_results() == [
+        "ERROR: item 1 is in_progress and waiting: send status pending with "
+        "waiting true"
+    ], ctx.mock.tool_results()
+
+
+def test_a_done_step_is_done_even_if_marked_waiting(ctx):
+    """The job a step waited on has ended once the step is done."""
+    ctx.scenario(todo(waiting("run the full suite", "done"), final="all+set"))
+    s = ctx.spawn()
+    s.submit("do the long thing")
+    s.wait_turn_done()
+
+    assert ctx.mock.tool_results() == ["1 todo: 1 done"], ctx.mock.tool_results()
+
+
+def test_waiting_as_a_status_names_the_field(ctx):
+    """Status waiting is refused with the field to use instead."""
+    ctx.scenario(todo(("run the full suite", "waiting"), final="understood"))
+    s = ctx.spawn()
+    s.submit("do the long thing")
+    s.wait_turn_done()
+
+    assert ctx.mock.tool_results() == [
+        'ERROR: item 1 has status "waiting": send status pending with waiting '
+        "true"
     ], ctx.mock.tool_results()
 
 
@@ -220,6 +316,21 @@ def test_the_prompt_carries_the_list_policy(ctx):
 
     prompt = ctx.mock.requests[-1]["messages"][0]["content"]
     assert "Call todo before starting work" in prompt, prompt
+    assert "set it pending with waiting true" in prompt, prompt
+
+
+def test_the_waiting_policy_needs_background_jobs(ctx):
+    """Without the job tool there is no background job for a step to wait on."""
+    s = ctx.spawn(args=["--disable-tools", "job"], ARQAN_SYSTEM_PROMPT=None)
+    ctx.scenario("text=on+it")
+    s.submit("do the work")
+    s.wait_turn_done()
+
+    request = ctx.mock.requests[-1]
+    assert "job" not in tool_names(request), tool_names(request)
+    prompt = request["messages"][0]["content"]
+    assert "Call todo before starting work" in prompt, prompt
+    assert "waiting true" not in prompt, prompt
 
 
 def test_the_status_field_counts_the_list(ctx):
@@ -348,6 +459,38 @@ def test_compaction_carries_the_list_into_the_checkpoint(ctx):
     assert "## Step list" in checkpoint, checkpoint
     assert "- [x] read the decoder" in checkpoint, checkpoint
     assert "- [ ] wire the parser (in progress)" in checkpoint, checkpoint
+
+
+def test_compaction_keeps_a_waiting_step_waiting(ctx):
+    """The checkpoint marks the step, and the list read back from it agrees."""
+    ctx.scenario(
+        todo(
+            ("read the decoder", "done"),
+            waiting("run the full suite"),
+            ("wire the parser", "in_progress"),
+            final="on+it",
+        )
+    )
+    s = ctx.spawn()
+    s.submit("do the long thing")
+    s.wait_turn_done()
+
+    ctx.scenario("text=##+Goal\\nFinish+the+decoder")
+    s.submit("/compact")
+    s.wait_text("compacted: a new session continues")
+    s.wait_turn_done()
+
+    ctx.scenario("text=carrying+on")
+    s.submit("what next?")
+    s.wait_turn_done()
+    checkpoint = ctx.mock.requests[-1]["messages"][1]["content"]
+    assert "- [ ] run the full suite (waiting)" in checkpoint, checkpoint
+    assert "- [ ] wire the parser (in progress)" in checkpoint, checkpoint
+
+    s.submit("/todo")
+    s.wait_text("step list")
+    rows = [l for l in s.text().splitlines() if "run the full suite" in l]
+    assert rows and "wait" in rows[-1], s.text()
 
 
 def test_rewinding_past_the_call_drops_the_list(ctx):
@@ -628,6 +771,35 @@ def test_the_ask_names_the_list_with_no_step_in_progress(ctx):
     nudged = [r for r in results_on_the_wire(ctx) if "[step list:" in r]
     assert len(nudged) == 1, results_on_the_wire(ctx)
     assert "0 of 2 done, none in progress" in nudged[0], nudged[0]
+
+
+def test_the_ask_counts_the_waiting_steps(ctx):
+    """A step left waiting is still open work, so the ask names it."""
+    bash = json.dumps({"command": "true", "description": "succeed"})
+    ctx.scenario(
+        todo(
+            waiting("run the full suite"),
+            ("wire the parser", "in_progress"),
+            final="planned",
+        )
+    )
+    s = ctx.spawn()
+    s.submit("do the long thing")
+    s.wait_text("planned")
+    s.wait_turn_done()
+
+    ctx.scenario(f"tool=bash:{bash},tool_rounds=8,text=ok,final_text=done")
+    s.submit("carry on")
+    s.wait_text("done")
+    s.wait_turn_done()
+
+    nudged = [r for r in results_on_the_wire(ctx) if "[step list:" in r]
+    assert len(nudged) == 1, results_on_the_wire(ctx)
+    assert (
+        '0 of 2 done, "wire the parser" in progress since 8 tool calls ago, '
+        "1 waiting. Send todo" in nudged[0]
+    ), nudged[0]
+    assert "step list" not in s.text(), s.text()
 
 
 def test_a_finished_list_is_left_alone(ctx):
