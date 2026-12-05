@@ -232,10 +232,7 @@ def test_patch_context_lines_are_dimmed(ctx):
 
 
 def test_patch_marks_the_changed_words_of_a_paired_line(ctx):
-    """A removed line and the line that replaces it mark only what differs.
-
-    44 columns is too narrow for two halves, so this covers the one-column
-    view; test_thin_patch_is_side_by_side_at_its_own_width covers the split."""
+    """A removed line and the line that replaces it mark only what differs."""
     ctx.write_file("word.txt", "call(alpha, beta);\n")
     diff = (
         "--- a/word.txt\n+++ b/word.txt\n@@ -1 +1 @@\n"
@@ -286,11 +283,11 @@ def test_patch_does_not_mark_words_without_a_clear_pair(ctx):
             assert s.screen.attr_at(row, i).bg == bg, (needle, i)
 
 
-def indent_patch(ctx, name, before, diff, cols=44):
+def indent_patch(ctx, name, before, diff, cols=44, **env):
     """Run one patch over `name`, holding `before`, in a terminal `cols` wide."""
     ctx.write_file(name, before)
     ctx.scenario(patch_call(diff, final_text="patched"))
-    s = ctx.spawn(cols=cols, rows=40)
+    s = ctx.spawn(cols=cols, rows=40, **env)
     s.submit("patch it")
     s.wait_text("patched")
     s.wait_turn_done()
@@ -399,7 +396,8 @@ def test_deep_patch_is_side_by_side_once_its_indent_is_dropped(ctx):
         "--- a/side.txt\n+++ b/side.txt\n@@ -1 +1 @@\n"
         f"-{pad}call(alpha, beta);\n+{pad}call(alpha, gamma);\n"
     )
-    s = indent_patch(ctx, "side.txt", f"{pad}call(alpha, beta);\n", diff, cols=80)
+    s = indent_patch(ctx, "side.txt", f"{pad}call(alpha, beta);\n", diff,
+                     cols=80, ARQAN_DIFF_LAYOUT="side-by-side")
 
     assert "\u2502   @@ -1 +1 @@ \u00b7 indent 24" in s.text(), s.text()
     row = s.screen.find_row("\u2502 1 -call(alpha, beta);")
@@ -568,15 +566,43 @@ WIDE_SPLIT_DIFF = (
 )
 
 
-def split_patch(ctx, cols, diff=SPLIT_DIFF):
+def split_patch(ctx, cols, diff=SPLIT_DIFF, layout="side-by-side"):
     """Run one patch over side.txt in a terminal `cols` wide."""
     ctx.write_file("side.txt", "keep\ncall(alpha, beta);\nkeep\ngone\n")
     ctx.scenario(patch_call(diff, final_text="patched"))
-    s = ctx.spawn(cols=cols, rows=40)
+    s = ctx.spawn(cols=cols, rows=40, ARQAN_DIFF_LAYOUT=layout)
     s.submit("patch it")
     s.wait_text("patched")
     s.wait_turn_done()
     return s
+
+
+def test_patch_is_unified_by_default_however_wide(ctx):
+    """With no diff_layout set, a diff that fits side by side stays unified."""
+    s = split_patch(ctx, 200, layout=None)
+
+    row = s.screen.find_row("\u2502 2 -call(alpha, beta);")
+    assert row >= 0, s.text()
+    assert "+call" not in s.screen.row_text(row), s.text()
+    assert s.screen.row_text(row + 1).strip() == "\u2502 2 +call(alpha, gamma);"
+
+
+def test_patch_layout_follows_the_settings_screen(ctx):
+    """Choosing side by side redraws a diff already shown, and is remembered."""
+    s = split_patch(ctx, 80, layout=None)
+    old = "\u2502 2 -call(alpha, beta);"
+    assert "+call" not in s.screen.row_text(s.screen.find_row(old)), s.text()
+
+    s.open_settings().settings_select("Diff layout")
+    assert s.settings_option("Diff layout") == "Unified", s.text()
+    s.key("space").sync()
+    s.wait_for(lambda t: s.settings_option("Diff layout") == "Side by side",
+               "side by side")
+    s.key("esc").sync()
+    s.wait_status("ready")
+    s.wait_for(lambda t: "+call" in s.screen.row_text(s.screen.find_row(old)),
+               "side-by-side diff")
+    assert ctx.state().get("diff_layout") == "side-by-side", ctx.state()
 
 
 def test_thin_patch_is_side_by_side_at_its_own_width(ctx):
@@ -729,7 +755,7 @@ def test_patch_shows_the_whole_diff(ctx):
         + "-keep 17\n+" + wide + "\n"
     )
     ctx.scenario(patch_call(diff, final_text="patched"))
-    s = ctx.spawn(cols=300, rows=45)
+    s = ctx.spawn(cols=300, rows=45, ARQAN_DIFF_LAYOUT="side-by-side")
     s.submit("patch it")
     s.wait_text("patched")
     s.wait_turn_done()

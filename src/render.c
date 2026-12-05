@@ -27,6 +27,7 @@ typedef struct {
 
 typedef struct {
     b8 verbose;
+    b8 side_by_side;
     RenderBlock block;
 } RenderState;
 
@@ -37,6 +38,12 @@ void render_set_verbose(b8 on) {
 }
 b8 render_verbose(void) {
     return g_render.verbose;
+}
+void render_set_side_by_side(b8 on) {
+    g_render.side_by_side = on;
+}
+b8 render_side_by_side(void) {
+    return g_render.side_by_side;
 }
 
 static b8 uncapped(void) {
@@ -1509,7 +1516,8 @@ static void write_patch_lines(Str patch, Str result, const YhlResult *hl,
     PatchNumbers pn;
     patch_numbers(patch, result, scratch, &pn);
     size_t left, right;
-    if (split_widths(patch, gutter, number_cells(&pn), &left, &right))
+    if (g_render.side_by_side
+        && split_widths(patch, gutter, number_cells(&pn), &left, &right))
         write_patch_split(patch, hl, gutter, max, left, right, &pn);
     else
         write_patch_unified(patch, hl, gutter, max, &pn);

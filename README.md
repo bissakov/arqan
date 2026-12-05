@@ -332,6 +332,7 @@ that others can write to.
 | `notify_min_ms` | `10000` | Notify only for turns longer than this |
 | `telemetry` | `false` | Write a local debug log |
 | `wrap` | `word` | `word` or `justified` |
+| `diff_layout` | `unified` | `unified` or `side-by-side`; side by side falls back to unified when the terminal is too narrow |
 | `verbose_tools` | `false` | Show every line of tool output |
 | `raw_markdown` | `false` | No Markdown or syntax highlighting |
 | `show_ignored` | `false` | Offer files that `.gitignore` and `.ignore` exclude |
