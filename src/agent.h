@@ -767,6 +767,7 @@ typedef enum {
     CONF_SHOW_IGNORED,
     CONF_SHOW_INSTRUCTIONS,
     CONF_WRAP,
+    CONF_DIFF_LAYOUT,
     CONF_STATUS_FIELDS,
     CONF_THEME,
     CONF_TELEMETRY,
@@ -837,6 +838,7 @@ typedef struct {
     b8 show_ignored;
     b8 show_instructions;
     b8 justify;
+    b8 side_by_side;
     b8 telemetry;
     u64 status_fields;
     Str theme;
@@ -2589,5 +2591,7 @@ void render_diff_syntax(Str diff, Arena *scratch, YhlResult *out);
 
 void render_set_verbose(b8 on);
 b8 render_verbose(void);
+void render_set_side_by_side(b8 on);
+b8 render_side_by_side(void);
 
 #endif

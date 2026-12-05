@@ -14,10 +14,10 @@
 |    [ ] Show instructions    Reveal the active system and project instructions
 |                             in the transcript
 |        Text wrap            Word  Justified
+|        Diff layout          Unified  Side by side
 |    Conversation
 |    [x] Stream replies       Paint a reply as it arrives, not once it is whole
 |    [x] Name sessions        Name a session after its first turn, with a small
-|                             model configured
 |
 |  › Message arqan...
 |

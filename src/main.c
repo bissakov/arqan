@@ -2536,6 +2536,8 @@ static Str help_build(Agent *ag) {
              help_toggle(ag->show_instructions));
     buf_putf(&b, "- telemetry: %s\n", help_toggle(telemetry_on()));
     buf_putf(&b, "- text wrap: %s\n", tui_justify() ? "justified" : "word");
+    buf_putf(&b, "- diff layout: %s\n",
+             render_side_by_side() ? "side by side" : "unified");
     buf_putf(&b, "- max reply tokens: %d\n", cfg->max_tokens);
     buf_putf(&b, "- max conversation messages: %zu\n", cfg->max_messages);
     if (cfg->context_window)
@@ -4607,6 +4609,7 @@ enum {
     SET_AUTO_TITLE,
     SET_TOOL,
     SET_WRAP,
+    SET_DIFF_LAYOUT,
     SET_MODE,
     SET_MAX_TOKENS,
     SET_EFFORT,
@@ -5068,6 +5071,9 @@ static size_t settings_build(void *ud) {
     const Str wrap_opts[2] = {STR("Word"), STR("Justified")};
     settings_choice(v, SET_WRAP, STR("Text wrap"), wrap_opts, 2,
                     tui_justify() ? 1 : 0);
+    const Str diff_opts[2] = {STR("Unified"), STR("Side by side")};
+    settings_choice(v, SET_DIFF_LAYOUT, STR("Diff layout"), diff_opts, 2,
+                    render_side_by_side() ? 1 : 0);
 
     settings_heading(v, STR("Conversation"));
     settings_add(
@@ -5255,6 +5261,13 @@ static void settings_apply(SettingsView *v, size_t row, i32 delta) {
             tui_set_justify(!tui_justify());
             remember_ui(scratch, CONF_WRAP,
                         tui_justify() ? STR("justified") : STR("word"));
+            break;
+        case SET_DIFF_LAYOUT:
+            render_set_side_by_side(!render_side_by_side());
+            remember_ui(scratch, CONF_DIFF_LAYOUT,
+                        render_side_by_side() ? STR("side-by-side")
+                                              : STR("unified"));
+            rerender_or_defer(ag);
             break;
         case SET_MODE:
             agent_set_mode(ag, cfg->mode == MODE_PLAN ? MODE_BUILD : MODE_PLAN);
@@ -6853,6 +6866,7 @@ i32 main(i32 argc, char **argv) {
     ctx_set_window(&g_ctx, cfg.context_window);
     ctx_set_tools(&g_ctx, &tools);
     render_set_verbose(prefs.verbose_tools);
+    render_set_side_by_side(prefs.side_by_side);
     md_set_raw(prefs.raw_markdown);
     b8 setup = no_provider(&cfg);
     tui_start(cfg.model, cfg.base_url, !cfg.api_key.p, setup, tools.n,

@@ -60,6 +60,8 @@ static const ConfSpec k_conf[CONF_N] = {
     [CONF_SHOW_INSTRUCTIONS] = {"show_instructions", "false", NULL, CV_BOOL, 0,
                                 0, 0, true},
     [CONF_WRAP] = {"wrap", "word", "word,justified", CV_ENUM, 0, 0, 0, true},
+    [CONF_DIFF_LAYOUT] = {"diff_layout", "unified", "unified,side-by-side",
+                          CV_ENUM, 0, 0, 0, true},
     [CONF_STATUS_FIELDS] = {"status_fields", "4095", NULL, CV_NUM, 0, 4095, 0,
                             true},
     [CONF_THEME] = {"theme", "dark", NULL, CV_STR, 0, 0, AGENT_MAX_THEME_NAME,
@@ -368,6 +370,8 @@ void ui_prefs_load(UiPrefs *p, const Conf *conf) {
     p->show_instructions = conf_bool(conf, CONF_SHOW_INSTRUCTIONS);
     p->telemetry = conf_bool(conf, CONF_TELEMETRY);
     p->justify = str_eq(conf_str(conf, CONF_WRAP), STR("justified"));
+    p->side_by_side =
+        str_eq(conf_str(conf, CONF_DIFF_LAYOUT), STR("side-by-side"));
     p->status_fields = (u64)conf_num(conf, CONF_STATUS_FIELDS);
     p->theme = conf_str(conf, CONF_THEME);
 }

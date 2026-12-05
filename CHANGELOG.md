@@ -13,6 +13,8 @@
 - A step list item can be marked `waiting`, so the model can start the next
   step while a background job runs for the current one. `/todo` shows a
   waiting item as `wait`.
+- `diff_layout` sets how a `patch` diff is shown: `unified` or
+  `side-by-side`. `/settings` lists it as "Diff layout".
 
 ### Changed
 
@@ -23,6 +25,9 @@
   description. One row turns all of a server's tools on or off.
 - In `/settings` and `/keys`, a long name widens only the rows under its own
   heading.
+- A `patch` diff is unified by default, however wide the terminal. Side by
+  side now needs `diff_layout = "side-by-side"`, and still falls back to
+  unified when the terminal is too narrow.
 
 ### Removed
 
