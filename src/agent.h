@@ -1734,7 +1734,12 @@ void diff_set_idle(void (*fn)(void *ud), void *ud);
 #define AGENT_TODO_STALE_CALLS 8
 #define AGENT_TODO_COLD_CALLS  12
 
-typedef enum { TODO_PENDING = 0, TODO_ACTIVE, TODO_DONE } TodoStatus;
+typedef enum {
+    TODO_PENDING = 0,
+    TODO_ACTIVE,
+    TODO_DONE,
+    TODO_WAITING
+} TodoStatus;
 
 typedef struct {
     char text[AGENT_MAX_TODOS][AGENT_MAX_TODO_TEXT];
@@ -1749,6 +1754,7 @@ b8 todo_parse(Str args_json, Arena *scratch, TodoList *out, char *err,
 Str todo_text(const TodoList *l, size_t i);
 size_t todo_active(const TodoList *l);
 size_t todo_done(const TodoList *l);
+size_t todo_waiting(const TodoList *l);
 b8 todo_same_items(const TodoList *a, const TodoList *b);
 b8 todo_prev(const Conv *c, size_t slot, Arena *scratch, TodoList *out);
 void todo_summary(Buf *b, const TodoList *l);

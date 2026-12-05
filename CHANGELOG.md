@@ -10,6 +10,9 @@
   out.
 - `job` with `action` set to `wait` and no id waits for whichever job ends
   first.
+- A step list item can be marked `waiting`, so the model can start the next
+  step while a background job runs for the current one. `/todo` shows a
+  waiting item as `wait`.
 
 ### Changed
 

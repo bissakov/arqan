@@ -28,6 +28,13 @@ size_t todo_done(const TodoList *l) {
     return n;
 }
 
+size_t todo_waiting(const TodoList *l) {
+    size_t n = 0;
+    for (size_t i = 0; i < l->n; i++)
+        if (l->status[i] == TODO_WAITING) n++;
+    return n;
+}
+
 b8 todo_same_items(const TodoList *a, const TodoList *b) {
     if (a->n != b->n) return false;
     for (size_t i = 0; i < a->n; i++)
@@ -96,6 +103,13 @@ b8 todo_parse(Str args_json, Arena *scratch, TodoList *out, char *err,
         }
         u8 status;
         Str s = json_str(it, STR("status"));
+        if (str_eq(s, STR("waiting"))) {
+            snprintf(err, err_cap,
+                     "item %zu has status \"waiting\": send status pending "
+                     "with waiting true",
+                     i + 1);
+            return false;
+        }
         if (!todo_status_parse(s, &status)) {
             snprintf(err, err_cap,
                      "item %zu has status \"%.*s\": use pending, in_progress "
@@ -103,6 +117,17 @@ b8 todo_parse(Str args_json, Arena *scratch, TodoList *out, char *err,
                      i + 1, (int)s.n, s.p);
             return false;
         }
+        /* INVARIANT: waiting is a field on a pending item, not a status, so
+         * every list accepted here also parses in builds without it. */
+        b8 waits = json_bool(it, STR("waiting"));
+        if (waits && status == TODO_ACTIVE) {
+            snprintf(err, err_cap,
+                     "item %zu is in_progress and waiting: send status "
+                     "pending with waiting true",
+                     i + 1);
+            return false;
+        }
+        if (waits && status == TODO_PENDING) status = TODO_WAITING;
         if (!todo_add(&l, text, status)) {
             snprintf(err, err_cap, "item %zu does not fit the list", i + 1);
             return false;
@@ -110,11 +135,20 @@ b8 todo_parse(Str args_json, Arena *scratch, TodoList *out, char *err,
         if (status == TODO_ACTIVE) active++;
     }
     if (active > 1) {
-        snprintf(err, err_cap, "%zu items are in_progress, work on one",
+        snprintf(err, err_cap,
+                 "%zu items are in_progress: keep one, and send an item whose "
+                 "background job runs as pending with waiting true",
                  active);
         return false;
     }
     *out = l;
+    return true;
+}
+
+static b8 todo_drop_tail(Str *text, Str tail) {
+    if (text->n <= tail.n || !str_eq(str_drop(*text, text->n - tail.n), tail))
+        return false;
+    *text = str_trim(str_take(*text, text->n - tail.n));
     return true;
 }
 
@@ -136,11 +170,11 @@ b8 todo_parse_md(Str doc, TodoList *out) {
         }
         Str text = str_trim(str_drop(line, 6));
         u8 status = done ? TODO_DONE : TODO_PENDING;
-        Str tail = STR(" (in progress)");
-        if (!done && text.n > tail.n
-            && str_eq(str_drop(text, text.n - tail.n), tail)) {
-            text = str_trim(str_take(text, text.n - tail.n));
-            status = TODO_ACTIVE;
+        if (!done) {
+            if (todo_drop_tail(&text, STR(" (in progress)")))
+                status = TODO_ACTIVE;
+            else if (todo_drop_tail(&text, STR(" (waiting)")))
+                status = TODO_WAITING;
         }
         if (!todo_add(&l, text, status)) return false;
     }
@@ -163,11 +197,13 @@ void todo_summary(Buf *b, const TodoList *l) {
     }
     size_t done = todo_done(l);
     size_t active = todo_active(l) == AGENT_TODO_NONE ? 0 : 1;
+    size_t waiting = todo_waiting(l);
     buf_putf(b, "%zu todo%s", l->n, l->n == 1 ? "" : "s");
     b8 first = true;
     todo_count(b, done, "done", &first);
     todo_count(b, active, "in progress", &first);
-    todo_count(b, l->n - done - active, "pending", &first);
+    todo_count(b, waiting, "waiting", &first);
+    todo_count(b, l->n - done - active - waiting, "pending", &first);
 }
 
 void todo_write_md(Buf *b, const TodoList *l) {
@@ -175,6 +211,7 @@ void todo_write_md(Buf *b, const TodoList *l) {
         buf_puts(b, l->status[i] == TODO_DONE ? STR("- [x] ") : STR("- [ ] "));
         buf_puts(b, todo_text(l, i));
         if (l->status[i] == TODO_ACTIVE) buf_puts(b, STR(" (in progress)"));
+        if (l->status[i] == TODO_WAITING) buf_puts(b, STR(" (waiting)"));
         buf_putc(b, '\n');
     }
 }
@@ -259,6 +296,8 @@ void todo_note_stale(Str tool, Buf *out) {
     } else {
         buf_puts(out, STR(", none in progress"));
     }
+    size_t waiting = todo_waiting(l);
+    if (waiting) buf_putf(out, ", %zu waiting", waiting);
     buf_puts(out, STR(". Send todo with the current state.]"));
 }
 

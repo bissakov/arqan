@@ -3016,9 +3016,10 @@ static void show_todo(void) {
         return;
     }
     for (size_t i = 0; i < l->n; i++) {
-        view.rows[i].name = l->status[i] == TODO_DONE     ? STR("done")
-                            : l->status[i] == TODO_ACTIVE ? STR("now")
-                                                          : STR("next");
+        view.rows[i].name = l->status[i] == TODO_DONE      ? STR("done")
+                            : l->status[i] == TODO_ACTIVE  ? STR("now")
+                            : l->status[i] == TODO_WAITING ? STR("wait")
+                                                           : STR("next");
         view.rows[i].desc = todo_text(l, i);
     }
     tui_info(STR("step list"), view.rows, l->n);

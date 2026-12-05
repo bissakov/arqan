@@ -310,6 +310,11 @@ static void prompt_ask_user(Buf *b, const ToolRegistry *tools, AgentMode mode) {
                     "by inspecting the project\n"));
 }
 
+static b8 prompt_offers(const ToolRegistry *tools, Str name, AgentMode mode) {
+    size_t id = tools ? tools_find(tools, name) : TOOL_NONE;
+    return id != TOOL_NONE && tools_available(tools, id, mode);
+}
+
 static void prompt_todo(Buf *b, const ToolRegistry *tools, AgentMode mode) {
     size_t id = tools ? tools_find(tools, STR("todo")) : TOOL_NONE;
     if (id == TOOL_NONE || !tools_available(tools, id, mode)) return;
@@ -320,11 +325,10 @@ static void prompt_todo(Buf *b, const ToolRegistry *tools, AgentMode mode) {
                     "- Keep the list current: one item in_progress at a "
                     "time, marked done as soon as it is done, and the whole "
                     "list sent on every update\n"));
-}
-
-static b8 prompt_offers(const ToolRegistry *tools, Str name, AgentMode mode) {
-    size_t id = tools ? tools_find(tools, name) : TOOL_NONE;
-    return id != TOOL_NONE && tools_available(tools, id, mode);
+    if (prompt_offers(tools, STR("job"), mode))
+        buf_puts(b, STR("- While a background job runs for an item, set it "
+                        "pending with waiting true and move the next item to "
+                        "in_progress\n"));
 }
 
 static void prompt_stop(Buf *b, const ToolRegistry *tools, AgentMode mode) {
