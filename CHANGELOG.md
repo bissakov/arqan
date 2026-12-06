@@ -28,6 +28,11 @@
 - A `patch` diff is unified by default, however wide the terminal. Side by
   side now needs `diff_layout = "side-by-side"`, and still falls back to
   unified when the terminal is too narrow.
+- The status line fits the working directory to the space left on the row,
+  so the fields after it stay visible. A long path first cuts each parent
+  directory to its first character, so `~/code/tools/app` becomes
+  `~/c/t/app`, then shows only the last directory. A short path is no longer
+  cut in a narrow pane.
 
 ### Removed
 

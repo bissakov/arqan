@@ -1,6 +1,23 @@
 """Status line, colour handling and where diagnostics end up."""
 
 
+LONG_CWD_PARTS = ("alpha-project-directory", "\u00e9mile-subdirectory-name",
+                  ".hidden-directory", "gamma-final-name")
+
+
+def long_cwd(ctx):
+    path = ctx.work.joinpath(*LONG_CWD_PARTS)
+    path.mkdir(parents=True)
+    return str(path)
+
+
+def cwd_field(s):
+    line = s.status_line()
+    fields = [s.status_field(i) for i in range(8)]
+    assert fields[:4] == ["ready", "mock-model", "build", "local"], line
+    return fields[4]
+
+
 def test_status_text_tracks_the_turn(ctx):
     """The state is spelled out, not only implied by the bullet's colour: on
     the status line when nothing runs, on the spinner row while one does."""
@@ -199,3 +216,38 @@ def test_narrow_status_line_drops_fields_from_the_right(ctx):
     line = s.status_line()
     assert "ready" in line, line
     assert len(line) <= 40, line
+
+
+def test_a_wide_pane_shows_the_whole_working_directory(ctx):
+    s = ctx.spawn(cols=150, cwd=long_cwd(ctx))
+    assert cwd_field(s) == "~/work/" + "/".join(LONG_CWD_PARTS), s.status_line()
+    assert s.status_line().endswith(" · free"), s.status_line()
+
+
+def test_a_long_working_directory_leaves_room_for_the_fields_after_it(ctx):
+    """Parents shrink to their first character, so context and permissions
+    still show."""
+    s = ctx.spawn(cols=84, cwd=long_cwd(ctx))
+    assert cwd_field(s) == "~/w/a/\u00e9/.h/gamma-final-name", s.status_line()
+    assert s.status_line().endswith(" · free"), s.status_line()
+    assert len(s.status_line()) <= 80, s.status_line()
+
+
+def test_a_narrower_pane_keeps_only_the_last_directory(ctx):
+    s = ctx.spawn(cols=72, cwd=long_cwd(ctx))
+    assert cwd_field(s) == "gamma-final-name", s.status_line()
+    assert s.status_line().endswith(" · free"), s.status_line()
+
+
+def test_a_short_working_directory_is_not_shortened_in_a_narrow_pane(ctx):
+    s = ctx.spawn(cols=64)
+    assert cwd_field(s) == "~/work", s.status_line()
+    assert s.status_line().endswith(" · free"), s.status_line()
+
+
+def test_the_last_directory_outranks_the_fields_after_it(ctx):
+    """When the last directory leaves no room, the fields after it are cut."""
+    s = ctx.spawn(cols=60, cwd=long_cwd(ctx))
+    line = s.status_line()
+    assert line.endswith(" · gamma-final-name"), line
+    assert "free" not in line, line
