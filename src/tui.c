@@ -873,6 +873,46 @@ static void put_status_field(Str field, const char *field_style,
     *have_field = true;
 }
 
+static size_t status_field_cells(Str field) {
+    return field.n ? 3 + tui_text_cells(field) : 0;
+}
+
+static Str cwd_last_dir(Str cwd) {
+    for (size_t i = cwd.n; i > 0; i--)
+        if (cwd.p[i - 1] == '/' && i < cwd.n)
+            return (Str){cwd.p + i, cwd.n - i};
+    return cwd;
+}
+
+static Str cwd_abbreviated(Str cwd, char *buf, size_t cap) {
+    if (cwd.n > cap) return cwd;
+    Str last = cwd_last_dir(cwd);
+    size_t parents = (size_t)(last.p - cwd.p);
+    size_t n = 0;
+    for (size_t i = 0; i < parents;) {
+        size_t end = i;
+        while (end < parents && cwd.p[end] != '/') end++;
+        size_t keep = end > i && cwd.p[i] == '.' ? 1 : 0;
+        if (i + keep < end) {
+            i32 width = 0;
+            keep += glyph(cwd.p + i + keep, end - i - keep, &width);
+        }
+        memcpy(buf + n, cwd.p + i, keep);
+        n += keep;
+        buf[n++] = '/';
+        i = end + 1;
+    }
+    memcpy(buf + n, last.p, last.n);
+    return (Str){buf, n + last.n};
+}
+
+static Str fit_status_cwd(Str cwd, size_t cells, char *buf, size_t cap) {
+    if (tui_text_cells(cwd) <= cells) return cwd;
+    Str abbreviated = cwd_abbreviated(cwd, buf, cap);
+    if (tui_text_cells(abbreviated) <= cells) return abbreviated;
+    return cwd_last_dir(cwd);
+}
+
 static void pad_row(size_t used, size_t cols) {
     while (used++ < cols) put_raw(" ", 1);
 }
@@ -3509,15 +3549,13 @@ static void repaint(void) {
         cup(status_row, body_col);
         char context_buf[48];
         Str context = format_context_size(context_buf, sizeof context_buf);
-        Str cwd = g_tui.cwd;
-        if (body_cols < 72) {
-            for (size_t i = cwd.n; i > 0; i--) {
-                if (cwd.p[i - 1] == '/' && i < cwd.n) {
-                    cwd = (Str){cwd.p + i, cwd.n - i};
-                    break;
-                }
-            }
-        }
+        char cache_buf[32];
+        Str cache = cache_shown_s >= 0
+                        ? format_cache_window(cache_buf, sizeof cache_buf,
+                                              cache_shown_s)
+                        : (Str){0};
+        Str permissions =
+            g_tui.permissions == PERMISSION_FREE ? STR("free") : STR("ask");
         size_t used = 0;
         ThemeSlot status_style = THEME_MARKER;
         if (!strcmp(status, "ready"))
@@ -3568,28 +3606,35 @@ static void repaint(void) {
                                                : THEME_TEXT),
                                  body_cols, &used, &have_field);
         }
-        if (g_tui.status_visible[TUI_STATUS_CWD])
+        if (g_tui.status_visible[TUI_STATUS_CWD]) {
+            size_t after = status_field_cells(cache);
+            if (g_tui.status_visible[TUI_STATUS_CONTEXT])
+                after += status_field_cells(context);
+            if (g_tui.status_visible[TUI_STATUS_PERMISSIONS])
+                after += status_field_cells(permissions);
+            size_t taken = used + (have_field ? 3 : 0) + after;
+            char cwd_buf[sizeof g_tui.cwd_buf];
+            Str cwd = fit_status_cwd(g_tui.cwd,
+                                     body_cols > taken ? body_cols - taken : 0,
+                                     cwd_buf, sizeof cwd_buf);
             put_status_field(cwd, theme_sgr(THEME_TEXT), body_cols, &used,
                              &have_field);
+        }
         if (g_tui.status_visible[TUI_STATUS_CONTEXT])
             put_status_field(context, theme_sgr(THEME_TEXT), body_cols, &used,
                              &have_field);
-        if (cache_shown_s >= 0) {
-            char cache_buf[32];
-            put_status_field(
-                format_cache_window(cache_buf, sizeof cache_buf, cache_shown_s),
-                theme_sgr(cache_window_slot(cache_shown_s)), body_cols, &used,
-                &have_field);
-        }
+        if (cache.n)
+            put_status_field(cache, theme_sgr(cache_window_slot(cache_shown_s)),
+                             body_cols, &used, &have_field);
         if (copied && g_tui.status_visible[TUI_STATUS_COPY])
             put_status_field(STR("copied"), theme_sgr(THEME_SUCCESS), body_cols,
                              &used, &have_field);
         if (g_tui.status_visible[TUI_STATUS_PERMISSIONS])
-            put_status_field(
-                g_tui.permissions == PERMISSION_FREE ? STR("free") : STR("ask"),
-                theme_sgr(g_tui.permissions == PERMISSION_ASK ? THEME_WARNING
-                                                              : THEME_TEXT),
-                body_cols, &used, &have_field);
+            put_status_field(permissions,
+                             theme_sgr(g_tui.permissions == PERMISSION_ASK
+                                           ? THEME_WARNING
+                                           : THEME_TEXT),
+                             body_cols, &used, &have_field);
         paint_sel_tail(status_row, cols);
         style_reset();
     }
