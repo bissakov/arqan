@@ -15,6 +15,16 @@
   waiting item as `wait`.
 - `diff_layout` sets how a `patch` diff is shown: `unified` or
   `side-by-side`. `/settings` lists it as "Diff layout".
+- `code_search` takes up to 8 names, separated by spaces, in `definition`
+  and `callers` mode, and looks them all up in one search. Each callers row
+  names the name it is for, and a name with no match is listed.
+- With `ast-grep` on `PATH`, a `patch` hunk headed
+  `@@ replace definition NAME` holds only `+` lines and replaces the whole
+  definition, so the model no longer copies the old code into the patch.
+  `@@ delete`, `@@ before` and `@@ after` remove a definition or insert next
+  to it. A kind such as `fn` and a start line pick one definition when a
+  name has several; when the header matches more than one, the error lists
+  the headers to use.
 
 ### Changed
 

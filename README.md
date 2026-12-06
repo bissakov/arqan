@@ -451,7 +451,8 @@ next to its own binary, then on `PATH`. Without it, code shows without colour.
 
 Optional programs:
 
-- `ast-grep` on `PATH` turns on the `code_search` tool.
+- `ast-grep` on `PATH` turns on the `code_search` tool, and lets `patch`
+  replace, delete or insert next to a whole definition by name.
 - `nvim`, `vim` or `vi` lets Ctrl-G edit the message.
 
 ## Development

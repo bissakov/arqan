@@ -9,6 +9,8 @@
  * short line per match reaches the model, sorted so a page is the same on
  * every call. callers also lists every other whole-word mention of the name,
  * so a call inside a macro, or in code tree-sitter cannot parse, still shows.
+ * definition and callers take several names and search for all of them in
+ * one run, so the files are parsed once.
  */
 #include "agent.h"
 
@@ -24,6 +26,7 @@
 #define CS_LINE_BYTES       (4u << 20)
 #define CS_DIAG_BYTES       1536u
 #define CS_NAME_MAX         128u
+#define CS_NAMES_MAX        8u
 #define CS_PATTERN_MAX      4096u
 #define CS_RULE_MAX         8192u
 #define CS_TEXT_CLIP        160u
@@ -315,16 +318,45 @@ static b8 cs_word_char(char c) {
            || (c >= '0' && c <= '9') || c == '_' || c == '$';
 }
 
-/* A regex for `name` between non-word characters, as a JSON string, which
- * YAML reads as a double-quoted scalar. */
-static Str cs_name_regex(Arena *a, Str name, const char *after) {
-    Buf raw;
-    buf_init(&raw, a, name.n * 2 + 64);
-    buf_puts(&raw, STR("(^|[^A-Za-z0-9_$])"));
-    for (size_t i = 0; i < name.n; i++) {
-        if (name.p[i] == '$') buf_putc(&raw, '\\');
-        buf_putc(&raw, name.p[i]);
+static b8 cs_names_parse(Str s, Str *names, size_t *n) {
+    *n = 0;
+    size_t i = 0;
+    while (i < s.n) {
+        if (s.p[i] == ' ' || s.p[i] == ',' || s.p[i] == '\t') {
+            i++;
+            continue;
+        }
+        size_t start = i;
+        while (i < s.n && s.p[i] != ' ' && s.p[i] != ',' && s.p[i] != '\t') i++;
+        Str name = {s.p + start, i - start};
+        if (!cs_name_valid(name)) return false;
+        b8 seen = false;
+        for (size_t k = 0; k < *n && !seen; k++) seen = str_eq(names[k], name);
+        if (seen) continue;
+        if (*n == CS_NAMES_MAX) return false;
+        names[(*n)++] = name;
     }
+    return *n > 0;
+}
+
+/* A regex for any of `names` between non-word characters, as a JSON string,
+ * which YAML reads as a double-quoted scalar. */
+static Str cs_name_regex(Arena *a, const Str *names, size_t n,
+                         const char *after) {
+    size_t bytes = 0;
+    for (size_t k = 0; k < n; k++) bytes += names[k].n * 2 + 1;
+    Buf raw;
+    buf_init(&raw, a, bytes + 64);
+    buf_puts(&raw, STR("(^|[^A-Za-z0-9_$])"));
+    if (n > 1) buf_putc(&raw, '(');
+    for (size_t k = 0; k < n; k++) {
+        if (k) buf_putc(&raw, '|');
+        for (size_t i = 0; i < names[k].n; i++) {
+            if (names[k].p[i] == '$') buf_putc(&raw, '\\');
+            buf_putc(&raw, names[k].p[i]);
+        }
+    }
+    if (n > 1) buf_putc(&raw, ')');
     buf_puts(&raw, str_c(after));
     Buf quoted;
     buf_init(&quoted, a, raw.n * 2 + 8);
@@ -346,6 +378,7 @@ static void cs_rules_outline(Buf *b, const CsLang *only) {
 }
 
 static void cs_rules_definition(Buf *b, const CsLang *only, Str def_re) {
+    if (!def_re.n) b->oom = true;
     for (size_t l = 0; l < CS_LANGS_N; l++) {
         const CsLang *lang = &k_cs_langs[l];
         if (only && only != lang) continue;
@@ -359,26 +392,38 @@ static void cs_rules_definition(Buf *b, const CsLang *only, Str def_re) {
     }
 }
 
-static void cs_rules_callers(Buf *b, const CsLang *only, Str call_re) {
+/* NOTE: one call rule per name, so the rule id says which name a call is
+ * to. */
+static void cs_rules_callers(Buf *b, const CsLang *only, const Str *names,
+                             size_t n, Arena *a) {
+    Str any_re = cs_name_regex(a, names, n, "$");
+    if (!any_re.n) b->oom = true;
     for (size_t l = 0; l < CS_LANGS_N; l++) {
         const CsLang *lang = &k_cs_langs[l];
         if (only && only != lang) continue;
-        cs_doc(b, "call", str_c(lang->name));
-        cs_put_template(b, lang->call, call_re);
-        buf_putc(b, '\n');
+        for (size_t k = 0; k < n; k++) {
+            char id[8];
+            snprintf(id, sizeof id, "call%zu", k);
+            Str call_re = cs_name_regex(a, names + k, 1, "$");
+            if (!call_re.n) b->oom = true;
+            cs_doc(b, id, str_c(lang->name));
+            cs_put_template(b, lang->call, call_re);
+            buf_putc(b, '\n');
+        }
         for (size_t d = 0; d < lang->defs_n; d++) {
             if (!lang->defs[d].scope) continue;
             cs_doc(b, "in", str_c(lang->name));
             buf_puts(b, STR("{all: ["));
             buf_puts(b, str_c(lang->defs[d].rule));
             buf_puts(b, STR(", {has: {stopBy: end, all: ["));
-            cs_put_template(b, lang->call, call_re);
+            cs_put_template(b, lang->call, any_re);
             buf_puts(b, STR("]}}]}\n"));
         }
     }
 }
 
 static void cs_rules_mentions(Buf *b, const CsLang *only, Str text_re) {
+    if (!text_re.n) b->oom = true;
     for (size_t l = 0; l < CS_LANGS_N; l++) {
         const CsLang *lang = &k_cs_langs[l];
         if (only && only != lang) continue;
@@ -445,6 +490,7 @@ typedef struct {
     u32 start_line, end_line;
     u32 start_byte, end_byte;
     u8 kind;
+    u8 which;
 } CsRecord;
 
 typedef struct {
@@ -475,7 +521,8 @@ typedef struct {
     Buf *paths;
     Buf *entities;
     size_t skipped;
-    Str name;
+    const Str *names;
+    size_t names_n;
     Arena *scratch;
 } CsRun;
 
@@ -522,30 +569,57 @@ static CsRecord *cs_add(CsRun *r) {
 }
 
 static void cs_mentions(CsRun *r, Str file, Str text) {
-    Str name = r->name;
-    u32 line = 1;
-    size_t line_start = 0;
-    u32 last_line = 0;
-    for (size_t i = 0; i + name.n <= text.n; i++) {
-        if (text.p[i] == '\n') {
-            line++;
-            line_start = i + 1;
-            continue;
+    for (size_t k = 0; k < r->names_n; k++) {
+        Str name = r->names[k];
+        u32 line = 1;
+        size_t line_start = 0;
+        u32 last_line = 0;
+        for (size_t i = 0; i + name.n <= text.n; i++) {
+            if (text.p[i] == '\n') {
+                line++;
+                line_start = i + 1;
+                continue;
+            }
+            if (memcmp(text.p + i, name.p, name.n) != 0) continue;
+            if (i > 0 && cs_word_char(text.p[i - 1])) continue;
+            if (i + name.n < text.n && cs_word_char(text.p[i + name.n]))
+                continue;
+            if (line == last_line) continue;
+            last_line = line;
+            CsRecord *rec = cs_add(r);
+            if (!rec) return;
+            rec->kind = CS_MENTION;
+            rec->which = (u8)k;
+            rec->file = file;
+            rec->start_line = rec->end_line = line;
+            rec->start_byte = i > UINT32_MAX ? UINT32_MAX : (u32)i;
+            rec->text = cs_keep(r, cs_first_line((Str){text.p + line_start,
+                                                       text.n - line_start}));
         }
-        if (memcmp(text.p + i, name.p, name.n) != 0) continue;
-        if (i > 0 && cs_word_char(text.p[i - 1])) continue;
-        if (i + name.n < text.n && cs_word_char(text.p[i + name.n])) continue;
-        if (line == last_line) continue;
-        last_line = line;
-        CsRecord *rec = cs_add(r);
-        if (!rec) return;
-        rec->kind = CS_MENTION;
-        rec->file = file;
-        rec->start_line = rec->end_line = line;
-        rec->start_byte = i > UINT32_MAX ? UINT32_MAX : (u32)i;
-        rec->text = cs_keep(
-            r, cs_first_line((Str){text.p + line_start, text.n - line_start}));
     }
+}
+
+/* INVARIANT: tests N as the definition regex does: the name after the start
+ * or a non-word character, then the end or `<`. */
+static u8 cs_which_name(const CsRun *r, Str found) {
+    for (size_t k = 0; k < r->names_n; k++) {
+        Str name = r->names[k];
+        for (size_t at = 0; at + name.n <= found.n; at++) {
+            if (memcmp(found.p + at, name.p, name.n) != 0) continue;
+            if (at && cs_word_char(found.p[at - 1])) continue;
+            size_t end = at + name.n;
+            if (end == found.n || found.p[end] == '<') return (u8)k;
+        }
+    }
+    return 0;
+}
+
+static b8 cs_call_rule(Str id, u8 *which) {
+    if (id.n != 5 || !str_starts(id, STR("call"))) return false;
+    char c = id.p[4];
+    if (c < '0' || c >= (char)('0' + CS_NAMES_MAX)) return false;
+    *which = (u8)(c - '0');
+    return true;
 }
 
 static void cs_take_match(CsRun *r, const JVal *j) {
@@ -572,10 +646,14 @@ static void cs_take_match(CsRun *r, const JVal *j) {
         json_get(json_get(j, STR("metaVariables")), STR("single"));
     rec->name = cs_keep(r, json_str(json_get(meta, STR("N")), STR("text")));
     Str lines = json_str(j, STR("lines"));
-    rec->kind = str_eq(id, STR("call"))    ? CS_CALL_SITE
+    u8 called = 0;
+    rec->kind = cs_call_rule(id, &called)  ? CS_CALL_SITE
                 : str_eq(id, STR("in"))    ? CS_SCOPE
                 : str_eq(id, STR("match")) ? CS_MATCH
                                            : CS_DEF;
+    if (rec->kind == CS_CALL_SITE) rec->which = called;
+    if (rec->kind == CS_DEF && r->names_n > 1)
+        rec->which = cs_which_name(r, rec->name);
     if (rec->kind == CS_DEF) rec->label = cs_keep(r, id);
     if (rec->kind == CS_SCOPE) return;
     if (!json_get(j, STR("lines"))) {
@@ -886,8 +964,9 @@ static b8 cs_scan_mentions(CsRun *r, const CsLang *lang, const char *path,
     Buf rules, paths;
     buf_init(&rules, scratch, 4096);
     buf_init(&paths, scratch, 64u << 10);
-    cs_rules_mentions(&rules, lang,
-                      cs_name_regex(scratch, r->name, "([^A-Za-z0-9_$]|$)"));
+    cs_rules_mentions(
+        &rules, lang,
+        cs_name_regex(scratch, r->names, r->names_n, "([^A-Za-z0-9_$]|$)"));
     buf_putc(&rules, '\0');
     if (!buf_ok(&rules)) {
         snprintf(err, err_cap, "out of memory for code_search");
@@ -913,10 +992,11 @@ static b8 cs_scan_mentions(CsRun *r, const CsLang *lang, const char *path,
     r->paths = NULL;
     if (!ok) return false;
     if (r->n != found || !buf_ok(&paths)) {
+        Str what = r->names_n > 1 ? STR("the names") : r->names[0];
         snprintf(err, err_cap,
                  "could not list the files that mention %.*s; search a "
                  "smaller path",
-                 (i32)r->name.n, r->name.p);
+                 (i32)what.n, what.p);
         return false;
     }
     size_t off = 0;
@@ -1179,8 +1259,8 @@ static void cs_file_head(Buf *b, const CsRun *r, size_t i) {
 
 static b8 cs_same_row(const CsRun *r, size_t i) {
     const CsRecord *a = &r->rec[i], *b = i ? &r->rec[i - 1] : NULL;
-    return b && a->kind == b->kind && a->start_line == b->start_line
-           && str_eq(a->file, b->file);
+    return b && a->kind == b->kind && a->which == b->which
+           && a->start_line == b->start_line && str_eq(a->file, b->file);
 }
 
 static size_t cs_row_span(const CsRun *r, size_t i) {
@@ -1240,21 +1320,21 @@ static void cs_body_matches(Buf *b, const CsRun *r) {
  * come in line order and a scope sorts before a call on its line. Open scopes
  * then form a stack, and each call takes the innermost one around it. The
  * stack holds copies: the records are compacted in place, over the scopes.
- * A mention on a line that holds a call is dropped, and so are the scopes,
- * leaving calls and mentions in line order. */
+ * A mention on a line that holds a call to the same name is dropped, and so
+ * are the scopes, leaving calls and mentions in line order. */
 static b8 cs_resolve_callers(CsRun *r, size_t *calls, size_t *mentions) {
     CsRecord *open = arena_new(r->scratch, CsRecord, r->n + 1);
     if (!open) return false;
     size_t depth = 0, w = 0;
     Str file = {0};
-    u32 call_line = 0;
+    u32 call_line[CS_NAMES_MAX] = {0};
     *calls = *mentions = 0;
     for (size_t i = 0; i < r->n; i++) {
         CsRecord rec = r->rec[i];
         if (!str_eq(rec.file, file)) {
             file = rec.file;
             depth = 0;
-            call_line = 0;
+            memset(call_line, 0, sizeof call_line);
         }
         if (rec.kind == CS_SCOPE) {
             while (depth && open[depth - 1].end_byte <= rec.start_byte) depth--;
@@ -1264,10 +1344,10 @@ static b8 cs_resolve_callers(CsRun *r, size_t *calls, size_t *mentions) {
         if (rec.kind == CS_CALL_SITE) {
             while (depth && open[depth - 1].end_byte <= rec.start_byte) depth--;
             if (depth) rec.scope = open[depth - 1].name;
-            call_line = rec.start_line;
+            call_line[rec.which] = rec.start_line;
             ++*calls;
         } else if (rec.kind == CS_MENTION) {
-            if (rec.start_line == call_line) continue;
+            if (rec.start_line == call_line[rec.which]) continue;
             ++*mentions;
         }
         r->rec[w++] = rec;
@@ -1277,13 +1357,19 @@ static b8 cs_resolve_callers(CsRun *r, size_t *calls, size_t *mentions) {
 }
 
 static void cs_body_callers(Buf *b, const CsRun *r) {
+    b8 many = r->names_n > 1;
     for (size_t i = 0; i < r->n; i++) {
         const CsRecord *rec = &r->rec[i];
         if (cs_same_row(r, i)) continue;
         cs_file_head(b, r, i);
         buf_putf(b, "  %u ", rec->start_line);
+        Str name = many ? r->names[rec->which] : (Str){0};
         if (rec->kind == CS_CALL_SITE) {
             buf_puts(b, STR("call"));
+            if (many) {
+                buf_puts(b, STR(" to "));
+                buf_puts(b, name);
+            }
             if (rec->scope.n) {
                 buf_puts(b, STR(" in "));
                 buf_puts(b, cs_first_line(rec->scope));
@@ -1292,10 +1378,33 @@ static void cs_body_callers(Buf *b, const CsRun *r) {
             if (span > 1) buf_putf(b, " (%zu calls)", span);
         } else {
             buf_puts(b, STR("other"));
+            if (many) {
+                buf_puts(b, STR(" mention of "));
+                buf_puts(b, name);
+            }
         }
         buf_puts(b, STR(": "));
         buf_puts(b, rec->text);
         buf_putc(b, '\n');
+    }
+}
+
+static void cs_put_names(Buf *b, const CsRun *r) {
+    for (size_t k = 0; k < r->names_n; k++) {
+        if (k) buf_puts(b, STR(", "));
+        buf_puts(b, r->names[k]);
+    }
+}
+
+static void cs_put_missing(Buf *b, const CsRun *r, const char *what) {
+    if (r->names_n < 2 || !r->n) return;
+    for (size_t k = 0; k < r->names_n; k++) {
+        b8 found = false;
+        for (size_t i = 0; i < r->n && !found; i++)
+            found = r->rec[i].which == k;
+        if (!found)
+            buf_putf(b, "[no %s %.*s]\n", what, (i32)r->names[k].n,
+                     r->names[k].p);
     }
 }
 
@@ -1559,14 +1668,16 @@ b8 code_search_run(Str args, Arena *scratch, Buf *out, char *err,
         }
     }
     Str ast_lang = lang ? str_c(lang->name) : lang_name;
-    Str name = json_str(j, STR("name"));
+    Str names[CS_NAMES_MAX];
+    size_t names_n = 0;
     Str pattern = json_str(j, STR("pattern"));
     const JVal *rule = json_get(j, STR("rule"));
-    if ((mode == CS_DEFINITION || mode == CS_CALLERS) && !cs_name_valid(name)) {
+    if ((mode == CS_DEFINITION || mode == CS_CALLERS)
+        && !cs_names_parse(json_str(j, STR("name")), names, &names_n)) {
         snprintf(err, err_cap,
                  "%.*s needs name: an identifier of letters, digits, _ or $, "
-                 "up to %u bytes",
-                 (i32)mode_name.n, mode_name.p, CS_NAME_MAX);
+                 "up to %u bytes, or up to %u of them separated by spaces",
+                 (i32)mode_name.n, mode_name.p, CS_NAME_MAX, CS_NAMES_MAX);
         return false;
     }
     if ((mode == CS_PATTERN || mode == CS_RULE) && !ast_lang.n) {
@@ -1604,11 +1715,12 @@ b8 code_search_run(Str args, Arena *scratch, Buf *out, char *err,
     switch (mode) {
         case CS_OUTLINE: cs_rules_outline(&rules, lang); break;
         case CS_DEFINITION:
-            cs_rules_definition(&rules, lang,
-                                cs_name_regex(scratch, name, "(<.*)?$"));
+            cs_rules_definition(
+                &rules, lang,
+                cs_name_regex(scratch, names, names_n, "(<.*)?$"));
             break;
         case CS_CALLERS:
-            cs_rules_callers(&rules, lang, cs_name_regex(scratch, name, "$"));
+            cs_rules_callers(&rules, lang, names, names_n, scratch);
             break;
         case CS_PATTERN:
             searched = cs_rules_pattern(
@@ -1634,7 +1746,8 @@ b8 code_search_run(Str args, Arena *scratch, Buf *out, char *err,
                  .line = line,
                  .line_cap = CS_LINE_BYTES,
                  .full_text = mode == CS_DEFINITION,
-                 .name = name,
+                 .names = names,
+                 .names_n = names_n,
                  .scratch = scratch};
     const char *argv[CS_ARGV_MAX] = {g_code_search.path,
                                      "scan",
@@ -1697,15 +1810,21 @@ b8 code_search_run(Str args, Arena *scratch, Buf *out, char *err,
             break;
         case CS_DEFINITION:
             cs_put_count(&head, r->n, "definition", "definitions");
-            buf_putf(&head, " of %.*s\n", (i32)name.n, name.p);
+            buf_puts(&head, STR(" of "));
+            cs_put_names(&head, r);
+            buf_putc(&head, '\n');
+            cs_put_missing(&head, r, "definition of");
             cs_body_definition(&body, r);
             break;
         case CS_CALLERS:
             cs_put_count(&head, calls, "call", "calls");
-            buf_putf(&head, " to %.*s and ", (i32)name.n, name.p);
+            buf_puts(&head, STR(" to "));
+            cs_put_names(&head, r);
+            buf_puts(&head, STR(" and "));
             cs_put_count(&head, mentions, "other mention", "other mentions");
             cs_put_in_files(&head, files);
             buf_putc(&head, '\n');
+            cs_put_missing(&head, r, "call or other mention of");
             cs_body_callers(&body, r);
             break;
         case CS_PATTERN:
@@ -1783,4 +1902,99 @@ b8 code_search_run(Str args, Arena *scratch, Buf *out, char *err,
     }
     return cs_page(out, buf_finish(&head), buf_finish(&body), j, first, limit,
                    scratch, err, err_cap);
+}
+
+/* ---- definitions for patch ---- */
+
+static b8 cs_definitions(const char *path, Str name, Arena *scratch,
+                         CodeDefinition *defs, size_t cap, size_t *n, char *err,
+                         size_t err_cap) {
+    Buf rules;
+    buf_init(&rules, scratch, 16u << 10);
+    cs_rules_definition(&rules, NULL,
+                        cs_name_regex(scratch, &name, 1, "(<.*)?$"));
+    buf_putc(&rules, '\0');
+    CsRun *r = arena_new(scratch, CsRun, 1);
+    CsRecord *rec = arena_new(scratch, CsRecord, CS_MAX_RECORDS);
+    char *pool = arena_alloc(scratch, CS_POOL_BYTES, 1);
+    char *line = arena_alloc(scratch, CS_LINE_BYTES, 1);
+    if (!buf_ok(&rules) || !r || !rec || !pool || !line) {
+        snprintf(err, err_cap, "out of memory for ast-grep");
+        return false;
+    }
+    *r = (CsRun){.rec = rec,
+                 .pool = pool,
+                 .line = line,
+                 .line_cap = CS_LINE_BYTES,
+                 .names = &name,
+                 .names_n = 1,
+                 .scratch = scratch};
+    const char *argv[CS_ARGV_MAX] = {g_code_search.path,
+                                     "scan",
+                                     "-c",
+                                     "/dev/null",
+                                     "--custom-languages",
+                                     "ignore",
+                                     "--color",
+                                     "never",
+                                     "--json=stream",
+                                     "--inspect",
+                                     "summary",
+                                     "--inline-rules",
+                                     rules.p,
+                                     "--",
+                                     path,
+                                     NULL};
+    if (!cs_exec(argv, str_c(path), r, scratch, err, err_cap)) return false;
+    if (r->skipped) {
+        snprintf(err, err_cap,
+                 "ast-grep did not parse %s: it is over 3 MB and 200000 "
+                 "lines, or not UTF-8",
+                 path);
+        return false;
+    }
+    qsort(r->rec, r->n, sizeof *r->rec, cs_record_cmp);
+    for (size_t i = 0; i < r->n; i++) {
+        const CsRecord *d = &r->rec[i];
+        if (d->kind != CS_DEF) continue;
+        if (*n < cap) {
+            CodeDefinition *out = &defs[*n];
+            size_t label_n = d->label.n < sizeof out->label - 1
+                                 ? d->label.n
+                                 : sizeof out->label - 1;
+            memcpy(out->label, d->label.p, label_n);
+            out->label[label_n] = '\0';
+            out->start_line = d->start_line;
+            out->end_line = d->end_line;
+        }
+        ++*n;
+    }
+    if (*n) return true;
+    Buf langs;
+    buf_init(&langs, scratch, 256);
+    cs_put_languages(&langs);
+    snprintf(err, err_cap,
+             "no definition of %.*s in %s; definitions are found in %.*s "
+             "files",
+             (i32)name.n, name.p, path, (i32)langs.n, langs.p ? langs.p : "");
+    return false;
+}
+
+b8 code_search_definitions(const char *path, Str name, Arena *scratch,
+                           CodeDefinition *defs, size_t cap, size_t *n,
+                           char *err, size_t err_cap) {
+    *n = 0;
+    if (!code_search_available()) {
+        snprintf(err, err_cap, "definition hunks need ast-grep on PATH");
+        return false;
+    }
+    if (!cs_name_valid(name)) {
+        snprintf(err, err_cap,
+                 "the name must be an identifier of letters, digits, _ or $");
+        return false;
+    }
+    size_t mark = scratch->off;
+    b8 ok = cs_definitions(path, name, scratch, defs, cap, n, err, err_cap);
+    scratch->off = mark;
+    return ok;
 }

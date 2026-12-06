@@ -2203,6 +2203,7 @@ typedef struct {
     size_t prev_end;
     b8 create;
     b8 unlink_it;
+    b8 changed;
 } PatchFile;
 
 static Str patch_body(const PatchFile *f) {
@@ -2523,6 +2524,75 @@ static size_t hunk_blank_tail(Str text, size_t off, size_t end) {
     return n;
 }
 
+/* ---- definition hunks ---- */
+
+#define PATCH_DEFS_MAX 16u
+
+typedef enum {
+    PATCH_REPLACE,
+    PATCH_DELETE,
+    PATCH_BEFORE,
+    PATCH_AFTER
+} PatchDefAction;
+
+static const char *const k_patch_def_actions[] = {"replace", "delete", "before",
+                                                  "after"};
+
+typedef struct {
+    PatchDefAction action;
+    Str kind;
+    Str name;
+    u32 line;
+} PatchDef;
+
+static Str patch_word(Str *rest) {
+    Str s = *rest;
+    size_t i = 0;
+    while (i < s.n && patch_space(s.p[i])) i++;
+    size_t start = i;
+    while (i < s.n && !patch_space(s.p[i])) i++;
+    *rest = str_drop(s, i);
+    return (Str){s.p + start, i - start};
+}
+
+static b8 patch_def_name(Str s) {
+    if (!s.n || (s.p[0] >= '0' && s.p[0] <= '9')) return false;
+    for (size_t i = 0; i < s.n; i++) {
+        unsigned char c = (unsigned char)s.p[i];
+        if (!isalnum(c) && c != '_' && c != '$') return false;
+    }
+    return true;
+}
+
+static b8 patch_def_parse(Str header, PatchDef *d) {
+    if (!code_search_available()) return false;
+    Str rest = str_trim(str_drop(header, 2));
+    if (rest.n >= 2 && rest.p[rest.n - 2] == '@' && rest.p[rest.n - 1] == '@')
+        rest = str_trim((Str){rest.p, rest.n - 2});
+    Str action = patch_word(&rest);
+    size_t a = 0;
+    size_t actions = sizeof k_patch_def_actions / sizeof *k_patch_def_actions;
+    while (a < actions && !str_eq(action, str_c(k_patch_def_actions[a]))) a++;
+    if (a == actions) return false;
+    d->action = (PatchDefAction)a;
+    d->kind = patch_word(&rest);
+    d->name = patch_word(&rest);
+    Str line = patch_word(&rest);
+    if (!d->kind.n || !patch_def_name(d->name) || str_trim(rest).n)
+        return false;
+    for (size_t i = 0; i < d->kind.n; i++)
+        if ((d->kind.p[i] < 'a' || d->kind.p[i] > 'z') && d->kind.p[i] != '_')
+            return false;
+    d->line = 0;
+    if (!line.n) return true;
+    if (line.n > 9) return false;
+    for (size_t i = 0; i < line.n; i++) {
+        if (line.p[i] < '0' || line.p[i] > '9') return false;
+        d->line = d->line * 10 + (u32)(line.p[i] - '0');
+    }
+    return d->line > 0;
+}
+
 static b8 patch_anchor(Patch *p, PatchFile *f, Str header, size_t *start) {
     Str anchor = str_trim(str_drop(header, 2));
     *start = 0;
@@ -2548,9 +2618,14 @@ static b8 patch_anchor(Patch *p, PatchFile *f, Str header, size_t *start) {
                        "%s hunk %zu: anchor \"%s\" matches %zu places; "
                        "use a unique anchor line",
                        f->path, f->hunk_n, quoted, count);
-    else
-        patch_bad_hunk(p, "%s hunk %zu: anchor \"%s\" not found", f->path,
-                       f->hunk_n, quoted);
+    else {
+        PatchDef def;
+        patch_bad_hunk(p, "%s hunk %zu: anchor \"%s\" not found%s", f->path,
+                       f->hunk_n, quoted,
+                       patch_def_parse(header, &def)
+                           ? "; a definition hunk holds only + lines"
+                           : "");
+    }
     patch_current(p, f->path, body, *start);
     return false;
 }
@@ -2783,6 +2858,185 @@ static size_t patch_after(const PatchFile *f, Str body, size_t start) {
     return after;
 }
 
+static b8 patch_splice(Patch *p, PatchFile *f, size_t hunk, size_t at,
+                       size_t old_n, Str newt) {
+    u32 file = (u32)(f - p->file);
+    size_t tail = f->body.n - at - old_n;
+    if (!buf_reserve(&f->body, at + newt.n + tail))
+        return patch_fail(p, "%s: patch does not fit in memory", f->path);
+    memmove(f->body.p + at + newt.n, f->body.p + at + old_n, tail);
+    memcpy(f->body.p + at, newt.p, newt.n);
+    f->body.n = at + newt.n + tail;
+    for (size_t i = 0; i < hunk; i++) {
+        if (p->hunk_file[i] != file || p->hunk_at[i] == SIZE_MAX) continue;
+        if (p->hunk_at[i] >= at + old_n)
+            p->hunk_at[i] = p->hunk_at[i] - old_n + newt.n;
+        else if (p->hunk_at[i] >= at)
+            p->hunk_at[i] = SIZE_MAX;
+    }
+    p->hunk_at[hunk] = at;
+    f->prev_end = at + newt.n;
+    f->changed = true;
+    return true;
+}
+
+static size_t patch_line_start(Str s, u32 line) {
+    size_t off = 0;
+    for (u32 at = 1; at < line && off < s.n; at++) {
+        const char *nl = (const char *)memchr(s.p + off, '\n', s.n - off);
+        off = nl ? (size_t)(nl - s.p) + 1 : s.n;
+    }
+    return off;
+}
+
+static b8 patch_all_newlines(Str s) {
+    for (size_t i = 0; i < s.n; i++)
+        if (s.p[i] != '\n') return false;
+    return true;
+}
+
+static void patch_def_choices(Patch *p, const PatchDef *d,
+                              const CodeDefinition *defs, size_t listed,
+                              size_t total) {
+    const char *verb = k_patch_def_actions[d->action];
+    for (size_t i = 0; i < listed; i++) {
+        const CodeDefinition *c = &defs[i];
+        if (!patch_put(p, 64, "\n@@ %s %s %.*s %u (lines %u-%u)", verb,
+                       c->label, (i32)d->name.n, d->name.p, c->start_line,
+                       c->start_line, c->end_line))
+            return;
+    }
+    if (total > listed) patch_put(p, 0, "\nand %zu more", total - listed);
+}
+
+/* NOTE: ast-grep reads the file on disk, so after an earlier hunk to the
+ * same file the definition's text is found again in the changed body. */
+static b8 patch_def_range(Patch *p, PatchFile *f, const PatchDef *d,
+                          size_t *start, size_t *end) {
+    CodeDefinition defs[PATCH_DEFS_MAX];
+    size_t total = 0;
+    char why[512];
+    if (!code_search_definitions(f->path, d->name, p->scratch, defs,
+                                 PATCH_DEFS_MAX, &total, why, sizeof why)) {
+        patch_bad_hunk(p, "%s hunk %zu: %s", f->path, f->hunk_n, why);
+        return false;
+    }
+    size_t listed = total < PATCH_DEFS_MAX ? total : PATCH_DEFS_MAX;
+    b8 any_kind = str_eq(d->kind, STR("definition"));
+    size_t pick = 0, matches = 0;
+    for (size_t i = 0; i < listed; i++) {
+        if (!any_kind && !str_eq(str_c(defs[i].label), d->kind)) continue;
+        if (d->line && defs[i].start_line != d->line) continue;
+        if (!matches++) pick = i;
+    }
+    if (matches != 1) {
+        size_t noted = p->noted;
+        char at_line[32] = "";
+        if (d->line) snprintf(at_line, sizeof at_line, " at line %u", d->line);
+        if (matches)
+            patch_bad_hunk(p,
+                           "%s hunk %zu: %.*s has %zu definitions that match; "
+                           "head the hunk with one of these:",
+                           f->path, f->hunk_n, (i32)d->name.n, d->name.p,
+                           matches);
+        else
+            patch_bad_hunk(p,
+                           "%s hunk %zu: no %.*s %.*s%s; head the hunk with "
+                           "one of these:",
+                           f->path, f->hunk_n, (i32)d->kind.n, d->kind.p,
+                           (i32)d->name.n, d->name.p, at_line);
+        if (p->noted > noted) patch_def_choices(p, d, defs, listed, total);
+        return false;
+    }
+
+    Str body = patch_body(f), disk = body;
+    if (f->changed && !slurp(f->path, p->scratch, &disk, why, sizeof why)) {
+        patch_bad_hunk(p, "%s hunk %zu: %s", f->path, f->hunk_n, why);
+        return false;
+    }
+    size_t a = patch_line_start(disk, defs[pick].start_line);
+    size_t b = patch_line_start(disk, defs[pick].end_line + 1);
+    if (a >= b) {
+        patch_bad_hunk(p, "%s hunk %zu: %.*s is no longer at lines %u-%u",
+                       f->path, f->hunk_n, (i32)d->name.n, d->name.p,
+                       defs[pick].start_line, defs[pick].end_line);
+        return false;
+    }
+    if (!f->changed) {
+        *start = a;
+        *end = b;
+        return true;
+    }
+    Str region = {disk.p + a, b - a};
+    size_t found = 0, count = 0;
+    for (size_t at = 0; at + region.n <= body.n;) {
+        b8 whole = region.p[region.n - 1] == '\n' || at + region.n == body.n;
+        if (whole && memcmp(body.p + at, region.p, region.n) == 0 && !count++)
+            found = at;
+        const char *nl = (const char *)memchr(body.p + at, '\n', body.n - at);
+        if (!nl) break;
+        at = (size_t)(nl - body.p) + 1;
+    }
+    if (count != 1) {
+        patch_bad_hunk(p,
+                       "%s hunk %zu: an earlier hunk in this patch changed "
+                       "%.*s; put the definition hunk first",
+                       f->path, f->hunk_n, (i32)d->name.n, d->name.p);
+        return false;
+    }
+    *start = found;
+    *end = found + region.n;
+    return true;
+}
+
+static b8 patch_definition(Patch *p, PatchFile *f, size_t hunk,
+                           const PatchDef *d, Str newt) {
+    if (d->action == PATCH_DELETE ? newt.n != 0 : newt.n == 0) {
+        patch_bad_hunk(p,
+                       d->action == PATCH_DELETE
+                           ? "%s hunk %zu: @@ delete takes no + lines"
+                           : "%s hunk %zu: this definition hunk has no + "
+                             "lines; use @@ delete to remove a definition",
+                       f->path, f->hunk_n);
+        return true;
+    }
+    size_t a, b;
+    if (!patch_def_range(p, f, d, &a, &b)) return true;
+    Str body = patch_body(f);
+    size_t at = a, old_n = 0;
+    Str ins = newt;
+    size_t lead = 0;
+    switch (d->action) {
+        case PATCH_REPLACE: old_n = b - a; break;
+        case PATCH_DELETE:
+            if (b < body.n && body.p[b] == '\n'
+                && (a <= 1 || body.p[a - 2] == '\n'))
+                b++;
+            old_n = b - a;
+            break;
+        case PATCH_BEFORE: break;
+        case PATCH_AFTER: at = b; break;
+    }
+    if (at == body.n && body.n && body.p[body.n - 1] != '\n') {
+        Buf joined;
+        buf_init(&joined, p->scratch, ins.n + 1);
+        buf_putc(&joined, '\n');
+        buf_puts(&joined, ins);
+        if (!buf_ok(&joined))
+            return patch_fail(p, "%s: patch does not fit in memory", f->path);
+        ins = buf_finish(&joined);
+        lead = 1;
+    }
+    Str gone = {body.p + at, old_n};
+    size_t lines = 0;
+    for (size_t i = 0; i < gone.n; i++) lines += gone.p[i] == '\n';
+    if (gone.n && gone.p[gone.n - 1] != '\n') lines++;
+    f->removed += lines;
+    if (!patch_splice(p, f, hunk, at, old_n, ins)) return false;
+    p->hunk_at[hunk] += lead;
+    return true;
+}
+
 static b8 patch_hunk(Patch *p, PatchFile *f, Str header, Str text,
                      size_t *off) {
     if (++p->hunks > AGENT_MAX_PATCH_HUNKS)
@@ -2817,6 +3071,7 @@ static b8 patch_hunk(Patch *p, PatchFile *f, Str header, Str text,
     Buf o, n;
     buf_init(&o, p->scratch, span);
     buf_init(&n, p->scratch, span);
+    size_t removed_before = f->removed;
     hunk_scan(text, *off, &o, &n, f, hunk_lines);
     *off = end;
     if (!buf_ok(&o) || !buf_ok(&n))
@@ -2838,6 +3093,13 @@ static b8 patch_hunk(Patch *p, PatchFile *f, Str header, Str text,
         if (!buf_ok(&f->body))
             return patch_fail(p, "%s: patch does not fit in memory", f->path);
         return true;
+    }
+    PatchDef def;
+    if (f->removed == removed_before && patch_all_newlines(oldt)
+        && patch_def_parse(header, &def)) {
+        f->added += oldt.n - blank_tail;
+        newt.n -= blank_tail;
+        return patch_definition(p, f, hunk, &def, newt);
     }
     if (!oldt.n)
         return patch_fail(p,
@@ -2928,22 +3190,7 @@ static b8 patch_hunk(Patch *p, PatchFile *f, Str header, Str text,
         return true;
     }
 
-    size_t tail = f->body.n - at - oldt.n;
-    if (!buf_reserve(&f->body, at + newt.n + tail))
-        return patch_fail(p, "%s: patch does not fit in memory", f->path);
-    memmove(f->body.p + at + newt.n, f->body.p + at + oldt.n, tail);
-    memcpy(f->body.p + at, newt.p, newt.n);
-    f->body.n = at + newt.n + tail;
-    for (size_t i = 0; i < hunk; i++) {
-        if (p->hunk_file[i] != file || p->hunk_at[i] == SIZE_MAX) continue;
-        if (p->hunk_at[i] >= at + oldt.n)
-            p->hunk_at[i] = p->hunk_at[i] - oldt.n + newt.n;
-        else if (p->hunk_at[i] >= at)
-            p->hunk_at[i] = SIZE_MAX;
-    }
-    p->hunk_at[hunk] = at;
-    f->prev_end = at + newt.n;
-    return true;
+    return patch_splice(p, f, hunk, at, oldt.n, newt);
 }
 
 static b8 patch_envelope(Str text) {
@@ -3654,7 +3901,9 @@ void tools_init(ToolRegistry *r, Arena *persist, Arena *scratch,
             "of each definition of name. callers: each call of name and the "
             "function it is in; rows marked other are the remaining "
             "whole-word mentions, such as declarations, uses as a value, "
-            "comments, strings and macro bodies. These three modes know c, "
+            "comments, strings and macro bodies. definition and callers "
+            "take up to 8 names, separated by spaces, in one search. These "
+            "three modes know c, "
             "cpp, csharp, python, rust, go, javascript, typescript and tsx. "
             "pattern: an ast-grep pattern such as `foo($A, $$$)`, where $A "
             "is one node and $$$ any number. rule: an ast-grep rule object. "
@@ -3667,7 +3916,7 @@ void tools_init(ToolRegistry *r, Arena *persist, Arena *scratch,
             "\"path\":{\"type\":\"string\",\"description\":\"file or "
             "directory; default .\"},"
             "\"name\":{\"type\":\"string\",\"description\":\"identifier, for "
-            "definition and callers\"},"
+            "definition and callers; up to 8 separated by spaces\"},"
             "\"lang\":{\"type\":\"string\",\"description\":\"needed for "
             "pattern and rule; otherwise limits the search\"},"
             "\"pattern\":{\"type\":\"string\"},"
@@ -3734,20 +3983,33 @@ void tools_init(ToolRegistry *r, Arena *persist, Arena *scratch,
         "for it, at most 240000; default 120000\"}},"
         "\"required\":[]}",
         tool_job);
-    ADD("patch",
-        "Change files atomically with a unified diff or a *** Begin "
-        "Patch envelope. Hunks match by context, not by @@ line numbers. If "
-        "a hunk fails, the result shows the file's current text: rebuild "
-        "the hunk from that. An @@ literal line header requires a unique "
-        "anchor line, then unique exact hunk context at or after it. "
-        "Repeated update headers for one file apply in order. "
-        "--- /dev/null creates a file and any missing parent directories; +++ /dev/null "
-        "deletes one. The result names the line each hunk now starts at.",
-        "Change files with a diff", TOOL_IN_BUILD, TOOL_APPROVAL_PATCH,
-        "{\"type\":\"object\",\"properties\":{\"patch\":{\"type\":\"string\","
-        "\"description\":\"unified diff over one or more files\"}},"
-        "\"required\":[\"patch\"]}",
-        tool_patch);
+#define PATCH_DESC                                                          \
+    "Change files atomically with a unified diff or a *** Begin "           \
+    "Patch envelope. Hunks match by context, not by @@ line numbers. If "   \
+    "a hunk fails, the result shows the file's current text: rebuild "      \
+    "the hunk from that. An @@ literal line header requires a unique "      \
+    "anchor line, then unique exact hunk context at or after it. "          \
+    "Repeated update headers for one file apply in order. "                 \
+    "--- /dev/null creates a file and any missing parent directories; +++ " \
+    "/dev/null deletes one. The result names the line each hunk now starts at."
+#define PATCH_DEFINITION_DESC                                             \
+    " A hunk headed @@ replace definition NAME holds only + lines and "   \
+    "replaces the whole definition of NAME, as code_search finds it. "    \
+    "@@ delete definition NAME takes no lines; @@ before and @@ after "   \
+    "insert the lines next to the definition. When the file has several " \
+    "definitions of NAME, write the kind, such as fn, in place of "       \
+    "definition, and add the start line."
+#define PATCH_SCHEMA                                                       \
+    "{\"type\":\"object\",\"properties\":{\"patch\":{\"type\":\"string\"," \
+    "\"description\":\"unified diff over one or more files\"}},"           \
+    "\"required\":[\"patch\"]}"
+    if (code_search_available())
+        ADD("patch", PATCH_DESC PATCH_DEFINITION_DESC,
+            "Change files with a diff", TOOL_IN_BUILD, TOOL_APPROVAL_PATCH,
+            PATCH_SCHEMA, tool_patch);
+    else
+        ADD("patch", PATCH_DESC, "Change files with a diff", TOOL_IN_BUILD,
+            TOOL_APPROVAL_PATCH, PATCH_SCHEMA, tool_patch);
     ADD("write",
         "Write a file whole, creating or overwriting it and creating "
         "missing parent directories.",
