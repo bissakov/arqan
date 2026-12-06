@@ -1473,6 +1473,8 @@ void jobs_stop(void);
  * reverse of the order the transcript strips them in. */
 void jobs_note(Buf *out);
 Str jobs_note_strip(Str result);
+/* 0 unless the job call in `args` waits on one running job. */
+f64 jobs_wait_started(Str args, Arena *scratch, u32 *id);
 
 
 Str prompt_build(const ToolRegistry *tools, Str configured, Arena *persist,
@@ -2544,6 +2546,7 @@ b8 tui_queued_pending(void);
 Str tui_queued_take(void);
 void tui_set_busy_command(b8 (*fn)(Str line, void *ud), void *ud);
 void tui_activity(Str label);
+void tui_activity_since(Str label, f64 since);
 void tui_tool_call_progress(size_t received);
 void tui_activity_end(void);
 void tui_poll_input(void);

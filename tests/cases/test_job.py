@@ -62,6 +62,56 @@ def test_a_slow_command_is_detached_into_a_job(ctx):
     assert "[job 1 exit 0" in followed, followed
 
 
+def test_a_job_age_counts_from_the_start_of_the_command(ctx):
+    """A job's age counts from the start of its command, so the time bash
+    waited before detaching it is included."""
+    ctx.scenario(
+        "tool=" + bash("sleep 1.6; echo done-late") + ",tool=" + job(id=1)
+        + ",final_text=followed"
+    )
+    s = ctx.spawn(TMPDIR=str(ctx.work), ARQAN_SHELL_TIMEOUT_MS="1000")
+    s.submit("run something slow")
+    s.wait_text("followed")
+    s.wait_turn_done()
+
+    followed = results(ctx)[1]
+    age = re.search(r"\[job 1 exit 0 after (\d+)s\]", followed)
+    assert age, followed
+    assert int(age.group(1)) >= 1, followed
+
+
+def test_a_wait_on_a_job_shows_the_age_of_that_job(ctx):
+    """While a call waits on one job, the spinner names the job and counts
+    from the start of its command, not from the start of the wait."""
+    ctx.scenario(
+        "tool=" + bash("sleep 3; echo done-late") + ",tool=" + job(id=1)
+        + ",final_text=followed"
+    )
+    s = ctx.spawn(TMPDIR=str(ctx.work), ARQAN_SHELL_TIMEOUT_MS="1000",
+                  ARQAN_TEST_FREEZE_ACTIVITY_CLOCK="0")
+    s.submit("run something slow")
+    s.wait_activity("job 1")
+    label, age = s.activity()
+    assert age != "0s", (label, age)
+    s.wait_text("followed")
+    s.wait_turn_done()
+
+
+def test_a_wait_for_any_job_keeps_the_plain_spinner(ctx):
+    """A wait with no id is not tied to one job, so the spinner names the
+    tool and counts from the start of the wait."""
+    ctx.scenario(
+        "tool=" + bash_bg("sleep 2") + ",tool=" + job(action="wait")
+        + ",final_text=waited"
+    )
+    s = ctx.spawn(TMPDIR=str(ctx.work), ARQAN_SHELL_TIMEOUT_MS="60000")
+    s.submit("start and wait for it")
+    s.wait_activity("running job")
+    s.wait_text("waited")
+    s.wait_turn_done()
+    assert "[job 1 exit 0 after" in results(ctx)[1], results(ctx)[1]
+
+
 def test_a_detached_command_keeps_running(ctx):
     """Detaching is not killing: the work finishes after bash has answered."""
     ctx.scenario(
@@ -492,7 +542,7 @@ def test_a_queued_message_ends_a_job_wait_and_not_the_job(ctx):
     )
     s = ctx.spawn(TMPDIR=str(ctx.work), ARQAN_SHELL_TIMEOUT_MS="200")
     s.submit("run something slow and wait for it")
-    s.wait_activity("running job")
+    s.wait_activity("job 1")
     ctx.scenario("text=heard+you,final_text=heard+you")
     s.submit("something else")
     s.wait_text("heard you")

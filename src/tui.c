@@ -3846,7 +3846,7 @@ void tui_activity_end(void) {
     repaint();
 }
 
-void tui_activity(Str label) {
+static void activity_start(Str label, f64 since) {
     if (!g_tui.fullscreen) return;
     if (!label.n) {
         tui_activity_end();
@@ -3856,13 +3856,22 @@ void tui_activity(Str label) {
         label.n < sizeof g_tui.activity ? label.n : sizeof g_tui.activity;
     if (g_tui.activity_n == n && !memcmp(g_tui.activity, label.p, n)) return;
 
-    if (!g_tui.activity_n) g_tui.activity_turn = agent_now_seconds();
-    g_tui.activity_started = agent_now_seconds();
+    f64 now = agent_now_seconds();
+    if (!g_tui.activity_n) g_tui.activity_turn = now;
+    g_tui.activity_started = since > 0.0 ? since : now;
     g_tui.activity_received = 0;
     g_tui.activity_receiving = false;
     memcpy(g_tui.activity, label.p, n);
     g_tui.activity_n = n;
     repaint();
+}
+
+void tui_activity(Str label) {
+    activity_start(label, 0.0);
+}
+
+void tui_activity_since(Str label, f64 since) {
+    activity_start(label, since);
 }
 
 void tui_tool_call_progress(size_t received) {

@@ -43,6 +43,8 @@
   directory to its first character, so `~/code/tools/app` becomes
   `~/c/t/app`, then shows only the last directory. A short path is no longer
   cut in a narrow pane.
+- While the model waits on one job, the spinner shows `job N` and how long
+  that job has run, not how long the wait has taken.
 
 ### Removed
 
@@ -57,6 +59,9 @@
 
 ### Fixed
 
+- A job's age counted from when bash detached it, so it left out the time
+  bash waited first. It now counts from the start of the command, in the
+  job's results, in `job` list and in the spinner.
 - Running a command again while an earlier run of it was still a job
   replaced that job's log. The job's result then named the new run's log,
   and freeing the job's slot deleted it. Each job now keeps a log of its

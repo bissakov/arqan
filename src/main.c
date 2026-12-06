@@ -1874,7 +1874,18 @@ static ToolCallResult run_regular_tool(Agent *ag, size_t call, size_t tool,
     }
     char status[32];
     snprintf(status, sizeof status, "running %.*s", (i32)name.n, name.p);
-    say_busy(status);
+    u32 job_id = 0;
+    f64 job_started = str_eq(name, STR("job"))
+                          ? jobs_wait_started(args, ag->scratch, &job_id)
+                          : 0.0;
+    tui_set_status(status);
+    if (job_started > 0.0) {
+        char label[32];
+        snprintf(label, sizeof label, "job %u", job_id);
+        tui_activity_since(str_c(label), job_started);
+    } else {
+        tui_activity(str_c(status));
+    }
     f64 started = agent_now_seconds();
     MediaSet *previous_media = tools_set_media(conv->media);
     run.ok =

@@ -1275,7 +1275,8 @@ static b8 job_slot_free(void) {
     return false;
 }
 
-static u32 job_detach(pid_t pid, i32 pipe_fd, Spill *spill, Str cmd) {
+static u32 job_detach(pid_t pid, i32 pipe_fd, Spill *spill, Str cmd,
+                      f64 started) {
     Job *slot = NULL;
     for (size_t i = 0; i < AGENT_MAX_JOBS && !slot; i++)
         if (!g_tools.job.jobs[i].id) slot = &g_tools.job.jobs[i];
@@ -1321,7 +1322,7 @@ static u32 job_detach(pid_t pid, i32 pipe_fd, Spill *spill, Str cmd) {
     slot->pid = pid;
     slot->drainer = drainer;
     slot->running = true;
-    slot->started = agent_now_seconds();
+    slot->started = started;
     slot->read_off = written;
     memcpy(slot->path, path, strlen(path) + 1);
     size_t n = cmd.n < sizeof slot->cmd - 1 ? cmd.n : sizeof slot->cmd - 1;
@@ -1422,7 +1423,7 @@ static void shell_page_put(void *ud, const char *p, size_t n) {
 static b8 shell_page_detach(void *ud, pid_t pid, i32 fd, f64 started,
                             b8 for_user) {
     ShellPage *pg = ud;
-    u32 job = job_detach(pid, fd, &g_shell_io.spill, pg->cmd);
+    u32 job = job_detach(pid, fd, &g_shell_io.spill, pg->cmd, started);
     if (!job) return false;
     g_tools.execution = (ToolExecution){.pending = true, .job_id = job};
     if (pg->total > pg->first + pg->shown)
@@ -1882,6 +1883,23 @@ Str jobs_note_strip(Str result) {
             return (Str){result.p, at - 1};
     }
     return result;
+}
+
+f64 jobs_wait_started(Str args, Arena *scratch, u32 *id) {
+    size_t mark = scratch->off;
+    const JVal *j = json_parse(scratch, args);
+    Str action = json_str(j, STR("action"));
+    size_t wanted = 0;
+    char err[64];
+    b8 waits =
+        (!action.n || str_eq(action, STR("wait")))
+        && arg_count(j, STR("id"), 0, 1u << 30, &wanted, err, sizeof err);
+    Job *job = waits && wanted ? job_find((u32)wanted) : NULL;
+    scratch->off = mark;
+    if (job) job_refresh(job);
+    if (!job || !job->running) return 0.0;
+    *id = job->id;
+    return job->started;
 }
 
 /* ---- patch ----
