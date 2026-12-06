@@ -1431,6 +1431,17 @@ ProgramEnd shell_run_program(const char *const *argv,
 b8 code_search_available(void);
 b8 code_search_run(Str args, Arena *scratch, Buf *out, char *err,
                    size_t err_cap);
+typedef struct {
+    char label[16];
+    u32 start_line, end_line;
+} CodeDefinition;
+/* The definitions of `name` in the file at `path`, as code_search finds
+ * them, in line order. Fills at most `cap` and sets `n` to how many there
+ * are; finding none is an error that names the languages it knows. Leaves
+ * scratch as it found it. */
+b8 code_search_definitions(const char *path, Str name, Arena *scratch,
+                           CodeDefinition *defs, size_t cap, size_t *n,
+                           char *err, size_t err_cap);
 void shell_set_idle(void (*fn)(void *ud), void *ud);
 void shell_set_interrupt_flag(volatile sig_atomic_t *flag);
 /* Asked while a command or a job is waited on. True ends the wait early and

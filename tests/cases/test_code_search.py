@@ -182,7 +182,11 @@ def test_bad_arguments_are_refused_before_ast_grep_runs(ctx):
     cases = [
         ({"mode": "grep"}, "mode must be"),
         ({"mode": "callers"}, "needs name"),
-        ({"mode": "definition", "name": "a b"}, "needs name"),
+        ({"mode": "definition", "name": "a.b"}, "needs name"),
+        ({"mode": "definition", "name": "a b-c"}, "needs name"),
+        ({"mode": "callers", "name": " , "}, "needs name"),
+        ({"mode": "definition", "name": " ".join(f"n{i}" for i in range(9))},
+         "up to 8 of them"),
         ({"mode": "pattern", "pattern": "x"}, "needs lang"),
         ({"mode": "pattern", "lang": "c c", "pattern": "x"}, "lang must be"),
         ({"mode": "outline", "lang": "java"},
@@ -245,6 +249,63 @@ def test_callers_name_the_function_and_list_every_other_mention(ctx):
         "  19 call in helper: return square(x) + helper(x - 1);\n"
         "  23 other: int (*fp)(int) = helper;\n"
         "  24 call in main: return helper(MAX) + fp(1) + TWICE(2);\n"), body
+
+
+def test_definition_takes_several_names_in_one_search(ctx):
+    """Separated by spaces or commas; a repeat counts once, and a name with
+    no definition is named."""
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.c", C_SOURCE)
+    out = run(ctx, {"mode": "definition",
+                    "name": "square, MAX absent square"})
+    assert out == ("2 definitions of square, MAX, absent\n"
+                   "[no definition of absent]\n"
+                   "a.c:2 macro MAX\n"
+                   "#define MAX 4\n"
+                   "\n"
+                   "a.c:11-13 fn square\n"
+                   "static int square(int x) {\n"
+                   "    return x * x;\n"
+                   "}\n"), out
+
+
+def test_callers_of_several_names_say_which_name_each_row_is_for(ctx):
+    """Two calls on one line to different names stay two rows, and a mention
+    on a line with a call to another name is still listed."""
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.c", C_SOURCE)
+    out = run(ctx, {"mode": "callers", "name": "helper square absent"})
+    assert out == (
+        "3 calls to helper, square, absent and 7 other mentions in 1 file\n"
+        "[no call or other mention of absent]\n"
+        "a.c\n"
+        "  3 other mention of helper: #define TWICE(x) helper(x) + helper(x)\n"
+        "  9 other mention of helper: int helper(int x);\n"
+        "  11 other mention of square: static int square(int x) {\n"
+        "  15 other mention of helper: int helper(int x) {\n"
+        "  16 other mention of helper: /* helper is cited in a comment */\n"
+        "  17 other mention of helper: printf(\"helper\\n\");\n"
+        "  19 call to square in helper: return square(x) + helper(x - 1);\n"
+        "  19 call to helper in helper: return square(x) + helper(x - 1);\n"
+        "  23 other mention of helper: int (*fp)(int) = helper;\n"
+        "  24 call to helper in main: return helper(MAX) + fp(1) + TWICE(2);"
+        "\n"), out
+
+
+def test_a_mention_on_a_line_with_a_call_to_another_name_is_kept(ctx):
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.c", "int f(int);\nint g;\n"
+                          "int h(void) { return f(g); }\n")
+    out = run(ctx, {"mode": "callers", "name": "f g"})
+    assert out == ("1 call to f, g and 3 other mentions in 1 file\n"
+                   "a.c\n"
+                   "  1 other mention of f: int f(int);\n"
+                   "  2 other mention of g: int g;\n"
+                   "  3 call to f in h: int h(void) { return f(g); }\n"
+                   "  3 other mention of g: int h(void) { return f(g); }\n"), out
 
 
 def test_a_c_call_pattern_with_one_argument_still_matches(ctx):
@@ -483,6 +544,8 @@ def test_an_empty_result_adds_no_note(ctx):
     ctx.write_file("a.c", C_SOURCE)
     assert run(ctx, {"mode": "definition", "name": "absent"}) == \
         "0 definitions of absent\n"
+    assert run(ctx, {"mode": "definition", "name": "absent other"}) == \
+        "0 definitions of absent, other\n"
 
 
 CS_SOURCE = """\
@@ -612,3 +675,216 @@ def test_the_description_says_what_the_tool_finds(ctx):
     assert tools["code_search"]["description"].startswith(
         "Find where a symbol is defined or called, or what a file defines, "
         "by parsing the code with ast-grep instead of matching text. "), tools
+
+
+# ---- definition hunks in patch -------------------------------------------
+
+
+def patch(ctx, diff: str, **env) -> str:
+    """One patch call, and what the model got back for it."""
+    ctx.scenario("tool=patch:" + json.dumps({"patch": diff},
+                                            separators=(",", ":"))
+                 + ",final_text=patched")
+    s = ctx.spawn(**{**ON, **env})
+    s.submit("patch")
+    s.wait_text("patched")
+    s.wait_turn_done()
+    s.close()
+    return ctx.mock.tool_results()[-1]
+
+
+def c_lines(ctx) -> list:
+    return (ctx.work / "a.c").read_text().split("\n")
+
+
+def test_patch_says_it_takes_definition_hunks_only_with_ast_grep(ctx):
+    def patch_description(**env):
+        ctx.scenario("final_text=done")
+        s = ctx.spawn(**env)
+        s.submit("hello")
+        s.wait_turn_done()
+        s.close()
+        tools = {t["function"]["name"]: t["function"]
+                 for t in ctx.mock.requests[-1]["tools"]}
+        return tools["patch"]["description"]
+
+    assert "@@ replace definition NAME" not in patch_description()
+    offered = patch_description(**ON, PATH=fake_ast_grep(ctx, "exit 0\n"))
+    assert "@@ replace definition NAME holds only + lines" in offered, offered
+
+
+def test_a_definition_header_without_ast_grep_is_an_ordinary_header(ctx):
+    """Without ast-grep the description leaves definition hunks out, so a
+    hunk of only + lines has nothing to locate it by."""
+    ctx.write_file("a.c", C_SOURCE)
+    out = patch(ctx, "--- a/a.c\n+++ b/a.c\n@@ replace fn square\n+int x;\n",
+                ARQAN_TEST_CODE_SEARCH="0")
+    assert "a.c hunk 1: nothing to locate it by" in out, out
+    assert (ctx.work / "a.c").read_text() == C_SOURCE
+
+
+def test_a_literal_anchor_shaped_like_a_definition_header_still_anchors(ctx):
+    """A hunk with context lines keeps the old meaning of its header. When
+    no line matches it, the error says a definition hunk holds only + lines."""
+    ctx.write_file("notes.txt", "intro\nreplace fn helper\nold\n")
+    out = patch(ctx, "--- a/notes.txt\n+++ b/notes.txt\n"
+                     "@@ replace fn helper\n-old\n+new\n")
+    assert out.startswith("notes.txt +1 -1"), out
+    assert (ctx.work / "notes.txt").read_text() == \
+        "intro\nreplace fn helper\nnew\n"
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.c", C_SOURCE)
+    out = patch(ctx, "--- a/a.c\n+++ b/a.c\n"
+                     "@@ replace fn square\n-    return x;\n+    return 1;\n")
+    assert ('a.c hunk 1: anchor "replace fn square" not found; a definition '
+            "hunk holds only + lines") in out, out
+
+
+def test_replace_puts_new_lines_in_place_of_the_whole_definition(ctx):
+    """Only the function is replaced, not the prototype of the same name.
+    A blank line without a prefix is a blank line of the new text, and a
+    trailing one is dropped."""
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.c", C_SOURCE)
+    out = patch(ctx, "--- a/a.c\n+++ b/a.c\n@@ replace fn helper @@\n"
+                     "+int helper(int x) {\n"
+                     "\n"
+                     "+    return x;\n"
+                     "+}\n"
+                     "\n")
+    assert out.startswith("a.c +4 -6 at line 15"), out
+    lines = c_lines(ctx)
+    assert lines[8] == "int helper(int x);", lines
+    assert lines[13:20] == ["", "int helper(int x) {", "", "    return x;",
+                            "}", "", "int main(void) {"], lines
+
+
+def test_a_name_with_several_definitions_lists_the_headers_to_use(ctx):
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.c", C_SOURCE)
+    out = patch(ctx, "--- a/a.c\n+++ b/a.c\n"
+                     "@@ replace definition helper\n+int helper(int x);\n")
+    assert ("a.c hunk 1: helper has 2 definitions that match; head the hunk "
+            "with one of these:\n"
+            "@@ replace proto helper 9 (lines 9-9)\n"
+            "@@ replace fn helper 15 (lines 15-20)\n") in out, out
+    assert "nothing was written" in out, out
+    out = patch(ctx, "--- a/a.c\n+++ b/a.c\n"
+                     "@@ replace fn helper 16\n+int helper(int x);\n")
+    assert "a.c hunk 1: no fn helper at line 16; head the hunk" in out, out
+    out = patch(ctx, "--- a/a.c\n+++ b/a.c\n"
+                     "@@ replace proto helper 9\n+int helper(int y);\n")
+    assert out.startswith("a.c +1 -1 at line 9"), out
+    assert c_lines(ctx)[8] == "int helper(int y);"
+    assert (ctx.work / "a.c").read_text().count("helper(int y)") == 1
+
+
+def test_delete_removes_the_definition_and_one_blank_line_around_it(ctx):
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.c", C_SOURCE)
+    out = patch(ctx, "--- a/a.c\n+++ b/a.c\n@@ delete fn square\n")
+    assert out.startswith("a.c +0 -4 at line 11"), out
+    assert c_lines(ctx)[8:12] == ["int helper(int x);", "",
+                                  "int helper(int x) {",
+                                  "    /* helper is cited in a comment */"]
+    out = patch(ctx, "--- a/a.c\n+++ b/a.c\n@@ delete fn main\n+int x;\n")
+    assert "a.c hunk 1: @@ delete takes no + lines" in out, out
+    out = patch(ctx, "--- a/a.c\n+++ b/a.c\n@@ replace fn main\n\n")
+    assert ("a.c hunk 1: this definition hunk has no + lines; use @@ delete "
+            "to remove a definition") in out, out
+
+
+def test_before_and_after_insert_next_to_the_definition(ctx):
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.c", C_SOURCE)
+    out = patch(ctx, "--- a/a.c\n+++ b/a.c\n"
+                     "@@ after fn square\n+\n+static int cube(int x) {\n"
+                     "+    return x * x * x;\n+}\n"
+                     "@@ before fn main\n+/* the entry point */\n")
+    assert out.startswith("a.c +5 -0 at lines 14, 26"), out
+    lines = c_lines(ctx)
+    assert lines[12:19] == ["}", "", "static int cube(int x) {",
+                            "    return x * x * x;", "}", "",
+                            "int helper(int x) {"], lines
+    assert lines[25:27] == ["/* the entry point */", "int main(void) {"], \
+        lines
+
+
+def test_a_definition_hunk_after_other_hunks_finds_the_definition_again(ctx):
+    """An earlier hunk moved the definition; its text is found again. When
+    the earlier hunk changed the definition itself, the hunk is refused."""
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.c", C_SOURCE)
+    moved = ("--- a/a.c\n+++ b/a.c\n"
+             "@@\n #include <stdio.h>\n+#include <stdlib.h>\n"
+             "@@ replace fn main\n+int main(void) {\n+    return 0;\n+}\n")
+    out = patch(ctx, moved)
+    assert out.startswith("a.c +4 -4 at lines 1, 23"), out
+    assert c_lines(ctx)[22:25] == ["int main(void) {", "    return 0;", "}"]
+
+    ctx.write_file("a.c", C_SOURCE)
+    changed = ("--- a/a.c\n+++ b/a.c\n"
+               "@@\n-    return x * x;\n+    return x * 2;\n"
+               "@@ replace fn square\n+int square(int x) { return x; }\n")
+    out = patch(ctx, changed)
+    assert ("a.c hunk 2: an earlier hunk in this patch changed square; put "
+            "the definition hunk first") in out, out
+    assert (ctx.work / "a.c").read_text() == C_SOURCE
+
+
+def test_a_definition_hunk_in_a_file_ast_grep_cannot_parse_names_why(ctx):
+    if not have_ast_grep():
+        return
+    ctx.write_file("notes.txt", "helper\n")
+    out = patch(ctx, "--- a/notes.txt\n+++ b/notes.txt\n"
+                     "@@ replace fn helper\n+x\n")
+    assert ("notes.txt hunk 1: no definition of helper in notes.txt; "
+            "definitions are found in c, cpp, csharp") in out, out
+
+
+def test_a_definition_hunk_works_in_other_languages_and_at_the_end(ctx):
+    """A definition on the last line, with no newline after it, still gets
+    the inserted lines on lines of their own."""
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.py", "import os\n\ndef first():\n    return 1\n\n"
+                           "def last():\n    return 2")
+    out = patch(ctx, "--- a/a.py\n+++ b/a.py\n"
+                     "@@ replace fn first\n+def first():\n+    return 10\n"
+                     "@@ after fn last\n+\n+def extra():\n+    return 3\n")
+    assert out.startswith("a.py +5 -2 at lines 3, 8"), out
+    assert (ctx.work / "a.py").read_text() == (
+        "import os\n\ndef first():\n    return 10\n\n"
+        "def last():\n    return 2\n\ndef extra():\n    return 3\n")
+
+
+def test_the_transcript_numbers_the_lines_a_definition_hunk_adds(ctx):
+    """The removed lines are not in the call, so only the added ones show,
+    numbered from where the definition starts."""
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.c", C_SOURCE)
+    diff = ("--- a/a.c\n+++ b/a.c\n@@ replace fn square\n"
+            "+static int square(int x) {\n+    return x * x * 1;\n+}\n")
+    ctx.scenario("tool=patch:" + json.dumps({"patch": diff})
+                 + ",final_text=patched")
+    s = ctx.spawn(**ON)
+    s.submit("patch")
+    s.wait_text("patched")
+    s.wait_turn_done()
+    rows = [s.screen.row_text(r).strip() for r in range(s.screen.rows)]
+    first = rows.index("\u2502    @@ replace fn square")
+    assert rows[first:first + 4] == [
+        "\u2502    @@ replace fn square",
+        "\u2502 11 +static int square(int x) {",
+        "\u2502 12 +    return x * x * 1;",
+        "\u2502 13 +}",
+    ], s.text()
+    assert rows[first + 4].startswith(
+        "\u2514\u2500 a.c +3 -3 at line 11"), s.text()
