@@ -710,6 +710,15 @@ void render_note(Str note) {
     tui_write_dim(STR("]\n"));
 }
 
+void render_versions(size_t shown, size_t total, b8 interrupted) {
+    char row[64];
+    i32 n = snprintf(row, sizeof row, "< %zu/%zu%s >\n", shown, total,
+                     interrupted ? " interrupted" : "");
+    if (n <= 0 || (size_t)n >= sizeof row) return;
+    tui_block();
+    tui_write_dim((Str){row, (size_t)n});
+}
+
 void render_task_header(u32 id, Str label, Str model, Str provider, b8 small,
                         b8 live) {
     char row[256];

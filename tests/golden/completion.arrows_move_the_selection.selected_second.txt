@@ -16,7 +16,7 @@
 |    /compact     Summarize this session and continue in a new one
 |    /model       Pick the model; next or prev steps the favorites (Alt-M)
 |    /provider    Add, edit or remove a provider
-|    /mode        Switch between Build and Plan mode (Shift+Tab)
+|    /mode        Switch between Build, Plan and Chat mode (Shift+Tab)
 |    /rewind      Go back to an earlier message and edit it
 |
 |  › /

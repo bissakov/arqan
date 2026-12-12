@@ -38,6 +38,7 @@
 #include "progress.c"
 #include "prompt.c"
 #include "provider.c"
+#include "versions.c"
 #include "subagent.c"
 #include "tasklog.c"
 #include "catalog.c"
@@ -99,10 +100,14 @@ static size_t commands_init(b8 images, b8 subagents, b8 mcp) {
                            "(" TUI_KEY_MODEL_NEXT ")")};
     g_commands.v[n++] =
         (TuiCmd){STR("/provider"), STR("Add, edit or remove a provider")};
-    g_commands.v[n++] = (TuiCmd){
-        STR("/mode"), STR("Switch between Build and Plan mode (Shift+Tab)")};
+    g_commands.v[n++] =
+        (TuiCmd){STR("/mode"),
+                 STR("Switch between Build, Plan and Chat mode (Shift+Tab)")};
     g_commands.v[n++] = (TuiCmd){
         STR("/rewind"), STR("Go back to an earlier message and edit it")};
+    g_commands.v[n++] =
+        (TuiCmd){STR("/regen"),
+                 STR("Make another version of the last reply, in Chat mode")};
     g_commands.v[n++] = (TuiCmd){
         STR("/title"),
         STR("Name this session, or `/title auto` to let the small model name it")};
@@ -125,6 +130,8 @@ static size_t commands_init(b8 images, b8 subagents, b8 mcp) {
             STR("/attach"),
             STR("Attach an image to the next message, by path or from the "
                 "clipboard (" TUI_KEY_ATTACH ")")};
+    g_commands.v[n++] =
+        (TuiCmd){STR("/edit"), STR("Edit the last reply in your editor")};
     g_commands.v[n++] =
         (TuiCmd){STR("/editor"),
                  STR("Write the message in your editor (" TUI_KEY_EDITOR ")")};
@@ -515,6 +522,12 @@ static b8 save_session(Agent *ag) {
     return save_session_result(ag, ok, err);
 }
 
+static b8 save_session_op(Agent *ag, VersionOp op) {
+    char err[256] = {0};
+    b8 ok = session_save_version(ag->sess, ag->conv, op, err, sizeof err);
+    return save_session_result(ag, ok, err);
+}
+
 static b8 save_tool_progress(Agent *ag, size_t slot) {
     if (ag->sess->written <= slot) return save_session(ag);
     char err[256] = {0};
@@ -536,7 +549,30 @@ static b8 read_only_blocked(const Agent *ag) {
 }
 
 static Str mode_name(AgentMode m) {
-    return m == MODE_PLAN ? STR("plan") : STR("build");
+    switch (m) {
+        case MODE_PLAN: return STR("plan");
+        case MODE_CHAT: return STR("chat");
+        case MODE_BUILD: break;
+    }
+    return STR("build");
+}
+
+static AgentMode mode_after(AgentMode m) {
+    switch (m) {
+        case MODE_BUILD: return MODE_PLAN;
+        case MODE_PLAN: return MODE_CHAT;
+        case MODE_CHAT: break;
+    }
+    return MODE_BUILD;
+}
+
+static Str mode_prompt(const Config *cfg, AgentMode m) {
+    switch (m) {
+        case MODE_PLAN: return cfg->plan_prompt;
+        case MODE_CHAT: return cfg->chat_prompt;
+        case MODE_BUILD: break;
+    }
+    return cfg->system_prompt;
 }
 
 static Str permission_name(PermissionPolicy policy) {
@@ -596,7 +632,8 @@ static void agent_set_mode(Agent *ag, AgentMode mode) {
     tel_send(&e);
     if (ag->cfg->mode != mode) cache_guard_cause(&g_cache, CACHE_CAUSE_MODE, 0);
     ag->cfg->mode = mode;
-    if (!conf_remember(CONF_MODE, mode_name(mode), ag->scratch)) {
+    if (!ag->cfg->mode_from_project
+        && !conf_remember(CONF_MODE, mode_name(mode), ag->scratch)) {
         if (g_turn.one_shot)
             one_shot_diag("warning", (Str){0},
                           STR("mode changed but was not remembered"));
@@ -606,8 +643,7 @@ static void agent_set_mode(Agent *ag, AgentMode mode) {
     }
     tools_set_mode(mode);
     if (ag->conv->n && ag->conv->role[0] == M_SYSTEM)
-        ag->conv->text[0] =
-            mode == MODE_PLAN ? ag->cfg->plan_prompt : ag->cfg->system_prompt;
+        ag->conv->text[0] = mode_prompt(ag->cfg, mode);
     tui_set_mode(mode);
     if (ag->show_instructions) tview_paint(ag, 0, true);
 }
@@ -645,7 +681,7 @@ static void build_prompt_select(Agent *ag, PermissionPolicy policy) {
     Config *cfg = ag->cfg;
     cfg->system_prompt = bp->prompt[policy];
     cfg->system_sources = bp->sources[policy];
-    if (cfg->mode == MODE_PLAN) return;
+    if (cfg->mode != MODE_BUILD) return;
     if (ag->conv->n && ag->conv->role[0] == M_SYSTEM)
         ag->conv->text[0] = cfg->system_prompt;
     if (ag->show_instructions) tview_paint(ag, 0, true);
@@ -2095,12 +2131,17 @@ static TurnAction run_round_calls(Agent *ag, size_t first, size_t last,
             && (tool == TOOL_NONE
                 || !tools_available(ag->tools, tool, ag->cfg->mode))) {
             char msg[128];
-            u8 mode = ag->cfg->mode == MODE_PLAN ? TOOL_IN_PLAN : TOOL_IN_BUILD;
+            u8 mode = tools_mode_bit(ag->cfg->mode);
             i32 n;
             if (tool == TOOL_NONE || tools_disabled(ag->tools, tool))
                 n = snprintf(msg, sizeof msg,
                              "ERROR: %.*s is not available in this session, "
                              "so carry on without it",
+                             (i32)name.n, name.p);
+            else if (!(ag->tools->modes[tool] & mode)
+                     && ag->cfg->mode == MODE_CHAT)
+                n = snprintf(msg, sizeof msg,
+                             "ERROR: %.*s is not available in chat mode",
                              (i32)name.n, name.p);
             else if (!(ag->tools->modes[tool] & mode))
                 n = snprintf(msg, sizeof msg,
@@ -2210,11 +2251,14 @@ static void render_instruction_source(Str label, Str path, Str text) {
 }
 
 static void render_instructions(const Config *cfg) {
-    const PromptSources *sources =
-        cfg->mode == MODE_PLAN ? &cfg->plan_sources : &cfg->system_sources;
+    const PromptSources *sources = cfg->mode == MODE_PLAN ? &cfg->plan_sources
+                                   : cfg->mode == MODE_CHAT
+                                       ? &cfg->chat_sources
+                                       : &cfg->system_sources;
     tui_block();
-    tui_write_tool(cfg->mode == MODE_PLAN ? STR("Instructions · Plan\n")
-                                          : STR("Instructions · Build\n"));
+    tui_write_tool(cfg->mode == MODE_PLAN   ? STR("Instructions · Plan\n")
+                   : cfg->mode == MODE_CHAT ? STR("Instructions · Chat\n")
+                                            : STR("Instructions · Build\n"));
     render_instruction_source(sources->primary_label, sources->primary_path,
                               sources->primary);
     for (size_t i = sources->n_agents; i-- > 0;)
@@ -2334,6 +2378,10 @@ static void render_conv(const Conv *c, const Config *cfg, b8 show_instructions,
                 }
                 break;
         }
+    }
+    if (versions_total(c) > 1 && !versions_generating(c)) {
+        const VersionSet *set = &c->versions->set;
+        render_versions(set->shown + 1, set->n, set->interrupted[set->shown]);
     }
 }
 
@@ -2519,7 +2567,8 @@ static Str help_build(Agent *ag) {
             "reveal "
             "or request API key values.\n\n"
             "## Effective configuration\n"));
-    buf_putf(&b, "- mode: %s\n", cfg->mode == MODE_PLAN ? "plan" : "build");
+    buf_putf(&b, "- mode: %.*s\n", (i32)mode_name(cfg->mode).n,
+             mode_name(cfg->mode).p);
     buf_putf(&b, "- permissions: %s\n",
              cfg->permissions == PERMISSION_FREE ? "free" : "ask");
     buf_putf(&b, "- API: %.*s\n", (i32)api_name(cfg->api).n,
@@ -2651,6 +2700,7 @@ static Str help_build(Agent *ag) {
     buf_puts(&b, STR("\n## Effective prompt sources\n"));
     help_prompt_sources(&b, "Build", &cfg->system_sources);
     help_prompt_sources(&b, "Plan", &cfg->plan_sources);
+    help_prompt_sources(&b, "Chat", &cfg->chat_sources);
 
     buf_puts(&b, STR("\n## Resolved paths\n"));
     char cwd_buf[AGENT_MAX_PATH];
@@ -3101,6 +3151,68 @@ static void notice_fmt(const char *fmt, ...) {
     tui_notice((Str){msg, n});
 }
 
+/* ---- reply versions ------------------------------------------------------
+ * Making or showing a version appends one line to the session file. The next
+ * message rewrites the file once, so only the version on screen stays.
+ */
+static void rewrite_session(Agent *ag) {
+    if (ag->sess->read_only) return;
+    char err[256] = {0};
+    if (session_rewind(ag->sess, ag->conv, err, sizeof err)
+        || session_fork(ag->sess, ag->conv, err, sizeof err))
+        return;
+    session_begin(ag->sess);
+    save_session(ag);
+}
+
+static void save_version(Agent *ag, VersionOp op, b8 saved_before) {
+    char err[256] = {0};
+    if (saved_before
+        && session_save_version(ag->sess, ag->conv, op, err, sizeof err))
+        return;
+    rewrite_session(ag);
+}
+
+static void versions_settle(Agent *ag) {
+    b8 kept = versions_total(ag->conv) != 0;
+    versions_drop(ag->conv);
+    if (!kept) return;
+    rewrite_session(ag);
+    if (ag->echo) tview_paint(ag, 0, false);
+}
+
+static void version_refused(VersionStatus status, const char *lead) {
+    if (status == VERSION_TOO_MANY)
+        notice_fmt("%sa reply keeps at most %d versions", lead,
+                   AGENT_MAX_VERSIONS);
+    else if (status == VERSION_TOO_BIG)
+        notice_fmt("%sa reply keeps at most %u MiB of versions", lead,
+                   AGENT_MAX_VERSION_BYTES >> 20);
+    else if (status == VERSION_TOO_LONG)
+        notice_fmt("%sa reply keeps at most %d messages across its versions",
+                   lead, AGENT_MAX_VERSION_ROWS);
+}
+
+static b8 run_fits_chat(const Agent *ag, size_t at) {
+    const Conv *c = ag->conv;
+    for (size_t i = at; i < c->n; i++) {
+        if (c->media_n[i] || conv_is_shell(c, i)) return false;
+        if (!conv_is_call(c, i)) continue;
+        size_t tool = tools_find(ag->tools, c->tool_name[i]);
+        if (tool == TOOL_NONE || !(ag->tools->modes[tool] & TOOL_IN_CHAT))
+            return false;
+    }
+    return true;
+}
+
+static void version_telemetry(const Conv *c, Str action) {
+    TelEvent e;
+    tel_open(&e, "version");
+    tel_str(&e, "action", action);
+    tel_int(&e, "count", (i64)versions_total(c));
+    tel_send(&e);
+}
+
 
 static void attach_notice(const Agent *ag, size_t id) {
     char what[64];
@@ -3502,7 +3614,7 @@ static void edit_draft(Arena *scratch) {
     Str saved;
     EditorResult r = editor_edit(tui_input(), tui_input_cursor(), scratch,
                                  &saved, err, sizeof err);
-    if (r == EDITOR_FAILED) tui_notice(str_c(err));
+    if (r == EDITOR_FAILED) notice_fmt("%s; the draft is unchanged", err);
     if (r == EDITOR_TOO_BIG || (r == EDITOR_SAVED && !tui_load_input(saved))) {
         char limit[32];
         spill_size_text(limit, sizeof limit, AGENT_LINE_BUF);
@@ -5101,9 +5213,8 @@ static size_t settings_build(void *ud) {
         (TuiCmd){
             setting_check(a, cfg->resume_last, STR("Resume last session")),
             STR("Start in this directory's newest session instead of the welcome screen")});
-    const Str mode_opts[2] = {STR("Build"), STR("Plan")};
-    settings_choice(v, SET_MODE, STR("Mode"), mode_opts, 2,
-                    cfg->mode == MODE_PLAN ? 1 : 0);
+    const Str mode_opts[3] = {STR("Build"), STR("Plan"), STR("Chat")};
+    settings_choice(v, SET_MODE, STR("Mode"), mode_opts, 3, (size_t)cfg->mode);
     const Str permission_opts[2] = {STR("Ask"), STR("Free")};
     settings_choice(v, SET_PERMISSIONS, STR("Permissions"), permission_opts, 2,
                     cfg->permissions == PERMISSION_FREE ? 1 : 0);
@@ -5281,7 +5392,8 @@ static void settings_apply(SettingsView *v, size_t row, i32 delta) {
             rerender_or_defer(ag);
             break;
         case SET_MODE:
-            agent_set_mode(ag, cfg->mode == MODE_PLAN ? MODE_BUILD : MODE_PLAN);
+            agent_set_mode(ag, delta < 0 ? mode_after(mode_after(cfg->mode))
+                                         : mode_after(cfg->mode));
             break;
         case SET_PERMISSIONS:
             agent_set_permissions(ag, cfg->permissions == PERMISSION_ASK
@@ -5605,6 +5717,7 @@ static void run_shell(Agent *ag, Str cmd) {
     }
     if (read_only_blocked(ag)) return;
     Str stored = str_dup(ag->persist, cmd);
+    versions_settle(ag);
     size_t slot = stored.p ? conv_add_shell(conv, stored, (Str){0}) : CONV_NONE;
     if (slot == CONV_NONE) {
         say_conv_full();
@@ -5705,9 +5818,12 @@ static CompactOutcome compact_summarize(Agent *ag, size_t upto, Str *out,
         return COMPACT_SUM_NOMEM;
     }
     tmp.role[0] = M_SYSTEM;
-    tmp.text[0] = prompt_compact();
+    b8 chat = cfg->mode == MODE_CHAT;
+    tmp.text[0] = chat ? prompt_compact_chat() : prompt_compact();
     tmp.anthropic_thinking[0] = (Str){0};
-    if (conv_add(&tmp, M_USER, prompt_compact_ask()) == CONV_NONE) {
+    if (conv_add(&tmp, M_USER,
+                 chat ? prompt_compact_ask_chat() : prompt_compact_ask())
+        == CONV_NONE) {
         persist->off = mark;
         return COMPACT_SUM_NOMEM;
     }
@@ -5787,14 +5903,19 @@ static CompactOutcome compact_summarize(Agent *ag, size_t upto, Str *out,
         buf_init(&b, ag->scratch,
                  summary.n + 1024 + AGENT_CHECKPOINT_REQUESTS_BYTES
                      + todos->n * (AGENT_MAX_TODO_TEXT + 24));
-        buf_puts(&b, STR("# Context checkpoint\n\nThe conversation before this "
-                         "point was compacted into the summary below. Continue "
-                         "the work from it.\n\n"));
+        buf_puts(&b,
+                 chat ? STR("# Context checkpoint\n\nThe chat before this "
+                            "point was summarized below. Continue the "
+                            "chat from it.\n\n")
+                      : STR("# Context checkpoint\n\nThe conversation "
+                            "before this point was compacted into the "
+                            "summary below. Continue the work from it.\n\n"));
         buf_puts(&b, summary);
         b8 sections =
-            fresh
-            && progress_checkpoint(&b, prior, fresh, n_fresh, ag->scratch);
-        if (todos->n) {
+            chat
+            || (fresh
+                && progress_checkpoint(&b, prior, fresh, n_fresh, ag->scratch));
+        if (todos->n && !chat) {
             buf_puts(&b, STR("\n\n## Step list\n\nThe todo call that carried "
                              "this list was compacted away. Send the whole "
                              "list again with the next update.\n\n"));
@@ -6213,10 +6334,20 @@ static void mcp_starting(Str name, void *ud) {
     if (n > 0) tui_activity((Str){label, (size_t)n});
 }
 
+static b8 turn_rounds(Agent *ag, Str text, size_t media_n);
+
+static void turn_begin(Agent *ag, time_t started) {
+    ag->compact_seen = false;
+    ag->compact_short = false;
+    todo_turn_begin();
+    progress_run_begin((i64)started);
+}
+
 static b8 agent_turn(Agent *ag, Str text) {
     Conv *conv = ag->conv;
     time_t sent_at = time(NULL);
 
+    versions_settle(ag);
     size_t media_off = 0, media_n = 0;
     Str user_text = turn_bind_images(ag, text, &media_off, &media_n);
     ag->pending_n = 0;
@@ -6235,10 +6366,7 @@ static b8 agent_turn(Agent *ag, Str text) {
     }
     if (sent_at > 0) conv->sent_at[conv->n - 1] = (i64)sent_at;
     if (media_n) conv_attach_media(conv, conv->n - 1, media_off, media_n);
-    ag->compact_seen = false;
-    ag->compact_short = false;
-    todo_turn_begin();
-    progress_run_begin((i64)sent_at);
+    turn_begin(ag, sent_at);
     if (ag->echo) {
         tui_scroll_to_bottom();
         render_user_message(conv, conv->n - 1);
@@ -6251,6 +6379,11 @@ static b8 agent_turn(Agent *ag, Str text) {
         ag->scratch->off = mark;
     }
 
+    return turn_rounds(ag, text, media_n);
+}
+
+static b8 turn_rounds(Agent *ag, Str text, size_t media_n) {
+    Conv *conv = ag->conv;
     ctx_sync(&g_ctx, conv);
 
     TelEvent te;
@@ -6304,6 +6437,7 @@ static b8 agent_turn(Agent *ag, Str text) {
             .idle_fd = tui_input_fd(),
             .interrupt_flag = &g_got_sigint,
             .cache_cold = cache_guard_cold(&g_cache),
+            .chat_reply = ag->cfg->mode == MODE_CHAT,
         };
         char err[256] = {0};
         arena_reset(ag->scratch);
@@ -6317,6 +6451,7 @@ static b8 agent_turn(Agent *ag, Str text) {
         md_end();
         md_set_muted(false);
 
+        if (p.partial_text.n) conv_add(conv, M_ASSISTANT, p.partial_text);
         save_session(ag);
         if (g_got_sigint) {
             announce_interrupt();
@@ -6429,7 +6564,11 @@ static b8 agent_turn(Agent *ag, Str text) {
     }
     tui_set_busy(false);
     tui_activity_end();
-    save_session(ag);
+    if (!ok && !versions_generating(conv)
+        && versions_mark_cut(conv, versions_run_start(conv)))
+        save_session_op(ag, VERSION_OP_CUT);
+    else
+        save_session(ag);
     tel_open(&te, "turn_end");
     tel_bool(&te, "ok", ok);
     tel_int(&te, "rounds", rounds);
@@ -6454,9 +6593,7 @@ static b8 agent_turn(Agent *ag, Str text) {
     return ok;
 }
 
-static b8 agent_turn_interactive(Agent *ag, Str text) {
-    if (g_tview.showing != TVIEW_MAIN) tview_show(ag, TVIEW_MAIN);
-    b8 ok = agent_turn(ag, text);
+static b8 turns_queued(Agent *ag, b8 ok) {
     while (tui_queued_pending()) {
         Str next = tui_queued_take();
         if (g_tview.showing != TVIEW_MAIN) tview_show(ag, TVIEW_MAIN);
@@ -6466,6 +6603,142 @@ static b8 agent_turn_interactive(Agent *ag, Str text) {
         tui_notice(STR("the reply is in the conversation; " TUI_KEY_TASK
                        " returns to it"));
     return ok;
+}
+
+static b8 agent_turn_interactive(Agent *ag, Str text) {
+    if (g_tview.showing != TVIEW_MAIN) tview_show(ag, TVIEW_MAIN);
+    return turns_queued(ag, agent_turn(ag, text));
+}
+
+static b8 chat_mode_only(const Agent *ag) {
+    if (ag->cfg->mode == MODE_CHAT) return true;
+    tui_notice(STR("versions of a reply are made in chat mode; Shift+Tab "
+                   "switches to it"));
+    return false;
+}
+
+static void regenerate_reply(Agent *ag) {
+    Conv *conv = ag->conv;
+    if (!chat_mode_only(ag) || read_only_blocked(ag)) return;
+    if (no_provider(ag->cfg)) {
+        tui_notice(setup_hint(ag->cfg, ag->scratch));
+        return;
+    }
+    size_t at = versions_run_start(conv);
+    if (at == CONV_NONE || !conv->versions) {
+        tui_notice(STR("there is no message to answer again"));
+        return;
+    }
+    if (!versions_kept_at(conv, at) && !run_fits_chat(ag, at)) {
+        tui_notice(STR("this reply used tools that chat mode does not offer; "
+                       "/rewind can redo it"));
+        return;
+    }
+    b8 saved = ag->sess->written >= conv->n;
+    VersionStatus status = versions_begin(conv, at);
+    if (status != VERSION_KEPT) {
+        version_refused(status, "");
+        return;
+    }
+    version_telemetry(conv, STR("new"));
+    cache_guard_cause(&g_cache, CACHE_CAUSE_VERSION, 0);
+    turn_begin(ag, time(NULL));
+    save_version(ag, VERSION_OP_NEW, saved);
+    if (g_tview.showing != TVIEW_MAIN) tview_show(ag, TVIEW_MAIN);
+    tui_scroll_to_bottom();
+    tview_paint(ag, 0, false);
+
+    b8 ok = turn_rounds(ag, (Str){0}, 0);
+    saved = ag->sess->written >= conv->n;
+    status = versions_end(conv, !ok);
+    version_refused(status, "the other versions were dropped: ");
+    if (status != VERSION_OFF) save_version(ag, VERSION_OP_END, saved);
+    tview_paint(ag, 0, false);
+    turns_queued(ag, ok);
+}
+
+static void show_version(Agent *ag, i32 dir) {
+    Conv *conv = ag->conv;
+    if (!chat_mode_only(ag)) return;
+    size_t total = versions_total(conv);
+    const VersionSet *set = conv->versions ? &conv->versions->set : NULL;
+    if (dir > 0 && (!set || !total || set->shown + 1 >= set->n)) {
+        regenerate_reply(ag);
+        return;
+    }
+    if (dir < 0 && (!set || total < 2 || !set->shown)) {
+        if (total < 2 && versions_run_start(conv) == CONV_NONE) return;
+        tui_notice(total < 2
+                       ? STR("this reply has no other version; " TUI_KEY_RIGHT
+                             " makes one")
+                       : STR("this is the first version"));
+        return;
+    }
+    if (read_only_blocked(ag)) return;
+    size_t k = dir < 0 ? set->shown - 1 : set->shown + 1;
+    b8 saved = ag->sess->written >= conv->n;
+    if (!versions_show(conv, k)) {
+        tui_notice(STR("could not show that version"));
+        return;
+    }
+    version_telemetry(conv, STR("show"));
+    cache_guard_cause(&g_cache, CACHE_CAUSE_VERSION, 0);
+    save_version(ag, VERSION_OP_SHOW, saved);
+    ctx_sync(&g_ctx, conv);
+    if (g_tview.showing != TVIEW_MAIN) tview_show(ag, TVIEW_MAIN);
+    tui_scroll_to_bottom();
+    tview_paint(ag, 0, false);
+}
+
+static size_t last_reply_slot(const Conv *c) {
+    size_t at = versions_run_start(c);
+    for (size_t i = c->n; at != CONV_NONE && i-- > at;)
+        if (conv_is_reply(c, i)) return i;
+    return CONV_NONE;
+}
+
+static void edit_reply(Agent *ag) {
+    Conv *conv = ag->conv;
+    if (read_only_blocked(ag)) return;
+    if (!tui_is_fullscreen()) {
+        tui_notice(STR("the editor needs the full-screen terminal UI"));
+        return;
+    }
+    size_t slot = last_reply_slot(conv);
+    if (slot == CONV_NONE) {
+        tui_notice(STR("there is no reply to edit"));
+        return;
+    }
+    size_t mark = ag->scratch->off;
+    char err[256];
+    Str saved;
+    EditorResult r =
+        editor_edit(conv->text[slot], 0, ag->scratch, &saved, err, sizeof err);
+    if (r == EDITOR_FAILED) notice_fmt("%s; the reply is unchanged", err);
+    if (r == EDITOR_TOO_BIG) {
+        char limit[32];
+        spill_size_text(limit, sizeof limit, AGENT_LINE_BUF);
+        notice_fmt("the saved text is over %s; the reply is unchanged", limit);
+    }
+    if (r == EDITOR_SAVED && !str_trim(saved).n)
+        tui_notice(STR("a reply cannot be empty; it is unchanged"));
+    else if (r == EDITOR_SAVED) {
+        Str text = str_dup(ag->persist, saved);
+        if (!text.p) {
+            tui_notice(STR("out of memory keeping the edited reply"));
+        } else {
+            conv_set_reply(conv, slot, text);
+            cache_guard_cause(&g_cache, CACHE_CAUSE_EDIT, 0);
+            char serr[256] = {0};
+            save_session_result(
+                ag, session_save_edit(ag->sess, conv, slot, serr, sizeof serr),
+                serr);
+            ctx_sync(&g_ctx, conv);
+            if (g_tview.showing != TVIEW_MAIN) tview_show(ag, TVIEW_MAIN);
+            tview_paint(ag, 0, false);
+        }
+    }
+    ag->scratch->off = mark;
 }
 
 static void write_final_reply(const Conv *conv) {
@@ -6829,6 +7102,14 @@ i32 main(i32 argc, char **argv) {
         return 2;
     }
     arena_reset(&scratch);
+    cfg.chat_prompt =
+        prompt_build_chat(&tools, &persist, &scratch, &cfg.chat_sources,
+                          prompt_err, sizeof prompt_err);
+    if (!cfg.chat_prompt.n) {
+        fprintf(stderr, AGENT_NAME ": %s\n", prompt_err);
+        return 2;
+    }
+    arena_reset(&scratch);
     tools_set_mode(cfg.mode);
 
     History hist = {0};
@@ -6852,9 +7133,10 @@ i32 main(i32 argc, char **argv) {
         conv_set_media(&conv, &g_media);
         mcp_set_media(&g_media);
     }
+    static ConvVersions versions;
+    if (versions_init(&versions, &persist)) conv_set_versions(&conv, &versions);
 
-    conv_add(&conv, M_SYSTEM,
-             cfg.mode == MODE_PLAN ? cfg.plan_prompt : cfg.system_prompt);
+    conv_add(&conv, M_SYSTEM, mode_prompt(&cfg, cfg.mode));
     size_t session_mark = persist.off;
 
     static Session sess;
@@ -7037,12 +7319,14 @@ i32 main(i32 argc, char **argv) {
             continue;
         }
         if (!strcmp(line, "/mode")) {
-            agent_set_mode(&agent,
-                           cfg.mode == MODE_PLAN ? MODE_BUILD : MODE_PLAN);
+            agent_set_mode(&agent, mode_after(cfg.mode));
             tui_notice(
                 cfg.mode == MODE_PLAN
                     ? STR("plan mode: read-only, and it ends with a plan "
                           "to approve")
+                : cfg.mode == MODE_CHAT
+                    ? STR("chat mode: the agent talks and searches the web; "
+                          "/regen redoes the last reply")
                     : STR("build mode: the agent edits files and runs "
                           "commands"));
             continue;
@@ -7072,12 +7356,28 @@ i32 main(i32 argc, char **argv) {
             rewind_conversation(&agent);
             continue;
         }
+        if (!strcmp(line, "/regen")) {
+            regenerate_reply(&agent);
+            continue;
+        }
+        if (!strcmp(line, "/version prev")) {
+            show_version(&agent, -1);
+            continue;
+        }
+        if (!strcmp(line, "/version next")) {
+            show_version(&agent, 1);
+            continue;
+        }
         if (!strcmp(line, "/copy")) {
             copy_last_reply(&conv);
             continue;
         }
         if (!strcmp(line, "/editor")) {
             edit_draft(&scratch);
+            continue;
+        }
+        if (!strcmp(line, "/edit")) {
+            edit_reply(&agent);
             continue;
         }
         if (!strncmp(line, "/attach", 7) && (ln == 7 || line[7] == ' ')) {

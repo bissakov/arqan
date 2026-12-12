@@ -70,6 +70,17 @@ static const char PROMPT_PLAN_BUILTIN[] =
     "\n"
     "Current working directory: {cwd}\n";
 
+static const char PROMPT_CHAT_BUILTIN[] =
+    "You are a helpful assistant in a chat with the user. You cannot read or "
+    "change their files or run commands.\n"
+    "{tools_section}"
+    "\n"
+    "Guidelines:\n"
+    "{web_guidance}"
+    "- Answer in plain language, and fit the length of the answer to the "
+    "question\n"
+    "- Say plainly when you are unsure or do not know\n";
+
 static const char PROMPT_COMPACT_BUILTIN[] =
     "You summarize a conversation. Create a structured context checkpoint "
     "summary that another assistant will use to continue the work.\n"
@@ -138,6 +149,29 @@ static const char PROMPT_COMPACT_BUILTIN[] =
 static const char PROMPT_COMPACT_ASK[] =
     "Summarize the conversation above as a context checkpoint, in the exact "
     "format you were given.";
+
+static const char PROMPT_COMPACT_CHAT_BUILTIN[] =
+    "You summarize a chat so that it can go on from your summary alone. The "
+    "chat may be a conversation, a story or a roleplay.\n"
+    "\n"
+    "Write short paragraphs and lists. Keep:\n"
+    "- Who takes part: the user's role and every other character, with "
+    "names, traits, looks and how they relate to each other\n"
+    "- What happened, in order, with the events and facts that later turns "
+    "depend on\n"
+    "- Where things stand now: the place, the scene, the last thing said, "
+    "and what is still open\n"
+    "- The style: tone, point of view, tense, and any rules or wishes the "
+    "user stated\n"
+    "\n"
+    "Keep names, places, numbers, promises and the exact words of anything "
+    "quoted later. Leave out what no later turn needs.\n"
+    "\n"
+    "If the chat starts with an earlier summary, merge it into this one, "
+    "and do not describe the summary itself.\n"
+    "\n"
+    "Write the summary and nothing else: no preamble, no closing remark, and "
+    "no tool call.\n";
 
 static const char PROMPT_SUB_BUILTIN[] =
     "You are a research subagent. You investigate a question someone else "
@@ -275,6 +309,16 @@ static void prompt_tools(Buf *b, const ToolRegistry *tools, AgentMode mode,
         buf_putf(b, "- %.*s: %.*s\n", (int)tools->name[i].n, tools->name[i].p,
                  (int)desc.n, desc.p);
     }
+}
+
+static void prompt_tools_section(Buf *b, const ToolRegistry *tools,
+                                 AgentMode mode, ToolAudience audience) {
+    b8 any = false;
+    for (size_t i = 0; tools && i < tools->n && !any; i++)
+        any = tools_available_to(tools, i, mode, audience);
+    if (!any) return;
+    buf_puts(b, STR("\nAvailable tools:\n"));
+    prompt_tools(b, tools, mode, audience);
 }
 
 static void prompt_ask_user(Buf *b, const ToolRegistry *tools, AgentMode mode) {
@@ -464,6 +508,10 @@ static void prompt_web(Buf *b, const ToolRegistry *tools, AgentMode mode,
     if (fetch)
         buf_puts(b, STR("- To answer a question from a page, give page_fetch "
                         "a query; use offset only to read the whole page\n"));
+    if (mode == MODE_CHAT && search)
+        buf_puts(b, STR("- Search the web when the answer depends on facts "
+                        "that may have changed or that you are unsure of, "
+                        "and name the pages you used\n"));
     if (audience == TOOL_FOR_MAIN
         && prompt_offers_to(tools, STR("task"), mode, audience))
         buf_puts(b, STR("- Delegate research that needs several searches and "
@@ -486,6 +534,8 @@ static void prompt_expand(Buf *b, Str tmpl, const ToolRegistry *tools,
         }
         if (str_eq(name, STR("tools")))
             prompt_tools(b, tools, mode, audience);
+        else if (str_eq(name, STR("tools_section")))
+            prompt_tools_section(b, tools, mode, audience);
         else if (str_eq(name, STR("cwd")))
             buf_puts(b, cwd);
         else if (str_eq(name, STR("ask_user_guidance")))
@@ -537,8 +587,10 @@ static Str prompt_for(const ToolRegistry *tools, AgentMode mode, Str configured,
     }
 
     Str agents[AGENT_MAX_AGENTS_FILES], agent_paths[AGENT_MAX_AGENTS_FILES];
-    size_t n_agents = prompt_agents(cwd, scratch, agents, agent_paths,
-                                    AGENT_MAX_AGENTS_FILES, err, err_cap);
+    size_t n_agents = mode == MODE_CHAT
+                          ? 0
+                          : prompt_agents(cwd, scratch, agents, agent_paths,
+                                          AGENT_MAX_AGENTS_FILES, err, err_cap);
     if (*err) return (Str){0};
 
     size_t extra = 1024;
@@ -601,8 +653,21 @@ Str prompt_build_plan(const ToolRegistry *tools, Arena *persist, Arena *scratch,
                       sources, err, err_cap);
 }
 
+Str prompt_build_chat(const ToolRegistry *tools, Arena *persist, Arena *scratch,
+                      PromptSources *sources, char *err, size_t err_cap) {
+    static const char project[] = "/." AGENT_NAME "/CHAT.md";
+    return prompt_for(tools, MODE_CHAT, (Str){0}, project, sizeof project,
+                      STR("CHAT.md"), PROMPT_CHAT_BUILTIN, persist, scratch,
+                      sources, err, err_cap);
+}
+
 Str prompt_compact(void) {
     return (Str){PROMPT_COMPACT_BUILTIN, sizeof PROMPT_COMPACT_BUILTIN - 1};
+}
+
+Str prompt_compact_chat(void) {
+    return (Str){PROMPT_COMPACT_CHAT_BUILTIN,
+                 sizeof PROMPT_COMPACT_CHAT_BUILTIN - 1};
 }
 
 Str prompt_sub(const ToolRegistry *tools, AgentMode mode, Arena *a) {
@@ -617,6 +682,10 @@ Str prompt_sub(const ToolRegistry *tools, AgentMode mode, Arena *a) {
 
 Str prompt_compact_ask(void) {
     return (Str){PROMPT_COMPACT_ASK, sizeof PROMPT_COMPACT_ASK - 1};
+}
+
+Str prompt_compact_ask_chat(void) {
+    return STR("Summarize the chat above.");
 }
 
 Str prompt_title(void) {

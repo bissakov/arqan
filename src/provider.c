@@ -33,6 +33,7 @@ b8 conv_init(Conv *c, Arena *persist, size_t cap) {
     c->image_cut = 0;
     c->image_cut_k = 0;
     c->checkpoint = 0;
+    c->versions = NULL;
     c->n = 0;
     c->cap = cap;
     if (!c->role || !c->text || !c->anthropic_thinking || !c->tool_name
@@ -81,6 +82,7 @@ static size_t conv_media_end(const Conv *c, size_t i) {
 
 void conv_truncate(Conv *c, size_t keep) {
     if (keep > c->n) return;
+    if (c->versions && keep < c->versions->set.at) versions_drop(c);
     c->n = keep;
     if (keep < 2) {
         c->elide_start = 0;
@@ -366,6 +368,7 @@ b8 conv_compact_head(Conv *c, size_t keep, Str checkpoint) {
     if (keep < c->n && !conv_round_start(c, keep)) return false;
     size_t tail = c->n - keep;
     if (2 + tail > c->cap) return false;
+    versions_drop(c);
 
 #define CONV_SLIDE(field) \
     memmove(&c->field[2], &c->field[keep], tail * sizeof *c->field)
@@ -1640,12 +1643,26 @@ static b8 retry_wait(const Provider *p, i32 delay_ms) {
 }
 
 
+/* NOTE: Anthropic rejects tool_use and tool_result blocks in a request that
+ * defines no tools, so a conversation with calls keeps the field. */
+static b8 conv_has_calls(const Conv *c) {
+    for (size_t i = 0; i < c->n; i++)
+        if (c->has_tool_call[i]) return true;
+    return false;
+}
+
+static b8 sends_temperature(const Provider *p) {
+    return p->chat_reply && p->cfg->temperature_centi >= 0
+           && !p->cfg->reasoning_effort.n;
+}
+
 static b8 template_owned(Str key, const Provider *p) {
     if (str_eq(key, STR("model")) || str_eq(key, STR("messages"))
         || str_eq(key, STR("system")) || str_eq(key, STR("tools"))
         || str_eq(key, STR("max_tokens")) || str_eq(key, STR("stream"))
         || str_eq(key, STR("stream_options")))
         return true;
+    if (str_eq(key, STR("temperature")) && sends_temperature(p)) return true;
     if (str_eq(key, STR("reasoning_effort")) && p->cfg->api == API_OPENAI
         && p->cfg->reasoning_effort.n)
         return true;
@@ -1742,11 +1759,16 @@ static b8 build_request(Buf *b, const Provider *p, char *err, size_t err_cap) {
         conv_write_json_anthropic(b, p->conv);
     else
         conv_write_json(b, p->conv, p->tools);
-    if (p->tools && p->tools->n) {
+    if (p->tools && p->tools->n
+        && (tools_any_available(p->tools, p->audience)
+            || (anth && conv_has_calls(p->conv)))) {
         buf_puts(b, STR(",\"tools\":"));
         tools_write_schemas(b, p->tools, p->cfg->api, p->audience);
     }
     buf_putf(b, ",\"max_tokens\":%d", p->cfg->max_tokens);
+    if (sends_temperature(p))
+        buf_putf(b, ",\"temperature\":%d.%02d", p->cfg->temperature_centi / 100,
+                 p->cfg->temperature_centi % 100);
     if (!anth && p->cfg->reasoning_effort.n) {
         buf_puts(b, STR(",\"reasoning_effort\":"));
         buf_json_str(b, p->cfg->reasoning_effort);
@@ -2006,6 +2028,9 @@ i32 provider_run(Provider *p, char *err, size_t err_cap) {
     }
     tel_send(&tev);
 
+    if (p->chat_reply && (rc != 0 || s->stream_error) && s->text.n
+        && !s->text.oom)
+        p->partial_text = str_dup_opt(p->persist, (Str){s->text.p, s->text.n});
     if (parse_err[0]) {
         snprintf(err, err_cap, "%s", parse_err);
         return -1;

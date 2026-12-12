@@ -25,6 +25,21 @@
   to it. A kind such as `fn` and a start line pick one definition when a
   name has several; when the header matches more than one, the error lists
   the headers to use.
+- Chat mode, the third mode on Shift+Tab, has no file or shell tools. It
+  offers only `internet_search` and `page_fetch`, and reads `CHAT.md` the way
+  Plan mode reads `PLAN.md`.
+- In Chat mode, Right on an empty composer or `/regen` makes another version
+  of the last reply by redoing the whole turn, and Left and Right move
+  between versions. A reply keeps up to 32 versions until the next message,
+  and they survive `/resume`. A reply cut short keeps the text that arrived
+  and is marked `interrupted`.
+- `temperature`, from 0 to 2, is sent in Chat mode when set and no reasoning
+  level is on.
+- `/edit` opens the last reply in vi, vim or nvim and keeps what you save.
+- Chat mode leaves `AGENTS.md` out of its prompt, and summarizes a long chat
+  as a story instead of as work done.
+- A `mode` set in `.arqan/config.toml` beats the mode remembered from other
+  directories, and switching modes there is not remembered.
 
 ### Changed
 

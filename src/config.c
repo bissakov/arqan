@@ -5,7 +5,7 @@
 #include <string.h>
 #include <unistd.h>
 
-typedef enum { CV_STR, CV_NUM, CV_BOOL, CV_ENUM } ConfType;
+typedef enum { CV_STR, CV_NUM, CV_BOOL, CV_ENUM, CV_CENTI } ConfType;
 
 typedef struct {
     const char *name;
@@ -36,8 +36,9 @@ static const ConfSpec k_conf[CONF_N] = {
                          CV_NUM, 1, 1 << 20, 0, true},
     [CONF_MAX_MESSAGES] = {"max_messages", CONF_TEXT(AGENT_MAX_MESSAGES), NULL,
                            CV_NUM, 8, 1 << 20, 0, true},
+    [CONF_TEMPERATURE] = {"temperature", "", NULL, CV_CENTI, 0, 200, 0, true},
     [CONF_STREAM] = {"stream", "true", NULL, CV_BOOL, 0, 0, 0, true},
-    [CONF_MODE] = {"mode", "build", "build,plan", CV_ENUM, 0, 0, 0, true},
+    [CONF_MODE] = {"mode", "build", "build,plan,chat", CV_ENUM, 0, 0, 0, true},
     [CONF_PERMISSIONS] = {"permissions", "ask", "ask,free", CV_ENUM, 0, 0, 0,
                           false},
     [CONF_RETRIES] = {"retries", CONF_TEXT(AGENT_RETRIES), NULL, CV_NUM, 0, 16,
@@ -157,6 +158,26 @@ static b8 conf_option_has(const char *options, Str v) {
     return false;
 }
 
+static b8 conf_centi_value(Str v, i64 *out) {
+    size_t i = 0;
+    i64 whole = 0;
+    while (i < v.n && v.p[i] >= '0' && v.p[i] <= '9' && i < 4)
+        whole = whole * 10 + (v.p[i++] - '0');
+    if (!i) return false;
+    i64 frac = 0;
+    if (i < v.n && v.p[i] == '.') {
+        size_t digits = 0;
+        for (i++; i < v.n && v.p[i] >= '0' && v.p[i] <= '9'; i++) {
+            if (++digits > 2) return false;
+            frac += (v.p[i] - '0') * (digits == 1 ? 10 : 1);
+        }
+        if (!digits) return false;
+    }
+    if (i != v.n) return false;
+    *out = whole * 100 + frac;
+    return true;
+}
+
 b8 conf_value_ok(ConfKey k, Str val) {
     if (k >= CONF_N) return false;
     const ConfSpec *sp = &k_conf[k];
@@ -171,6 +192,11 @@ b8 conf_value_ok(ConfKey k, Str val) {
             b8 ok = false;
             i64 n = str_int(val, &ok);
             return ok && n >= sp->lo && n <= sp->hi;
+        }
+        case CV_CENTI: {
+            i64 n = 0;
+            return !val.n
+                   || (conf_centi_value(val, &n) && n >= sp->lo && n <= sp->hi);
         }
     }
     return false;
@@ -192,6 +218,11 @@ b8 conf_bool(const Conf *c, ConfKey k) {
     return out;
 }
 
+static i64 conf_centi(const Conf *c, ConfKey k) {
+    i64 n = 0;
+    return conf_centi_value(conf_str(c, k), &n) ? n : -1;
+}
+
 
 static void conf_take(Conf *c, ConfKey k, Str v, ConfOrigin o, Str where,
                       Arena *persist) {
@@ -211,6 +242,11 @@ static void conf_take(Conf *c, ConfKey k, Str v, ConfOrigin o, Str where,
         return;
     }
     if (c->origin[k] > o) return;
+    /* NOTE: a project that sets its mode keeps it; the mode remembered from
+     * another directory does not apply there. */
+    if (k == CONF_MODE && o == CONF_FROM_STATE
+        && c->origin[k] == CONF_FROM_PROJECT)
+        return;
     Str dup = str_dup_opt(persist, v);
     if (v.n && !dup.p) return;
     c->val[k] = dup;
@@ -485,13 +521,17 @@ b8 config_load(Config *c, const Conf *conf, Arena *persist) {
     c->api_key = conf_str(conf, CONF_API_KEY);
     c->api = str_eq(conf_str(conf, CONF_API), STR("anthropic")) ? API_ANTHROPIC
                                                                 : API_OPENAI;
-    c->mode =
-        str_eq(conf_str(conf, CONF_MODE), STR("plan")) ? MODE_PLAN : MODE_BUILD;
+    Str mode = conf_str(conf, CONF_MODE);
+    c->mode = str_eq(mode, STR("plan"))   ? MODE_PLAN
+              : str_eq(mode, STR("chat")) ? MODE_CHAT
+                                          : MODE_BUILD;
+    c->mode_from_project = conf->origin[CONF_MODE] == CONF_FROM_PROJECT;
     c->permissions = str_eq(conf_str(conf, CONF_PERMISSIONS), STR("free"))
                          ? PERMISSION_FREE
                          : PERMISSION_ASK;
     c->stream = conf_bool(conf, CONF_STREAM);
     c->max_tokens = (i32)conf_num(conf, CONF_MAX_TOKENS);
+    c->temperature_centi = (i32)conf_centi(conf, CONF_TEMPERATURE);
     c->max_messages = (size_t)conf_num(conf, CONF_MAX_MESSAGES);
     c->retries = (i32)conf_num(conf, CONF_RETRIES);
     c->retry_delay_ms = (i32)conf_num(conf, CONF_RETRY_DELAY_MS);

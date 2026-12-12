@@ -226,6 +226,8 @@ Str cache_cause_name(CacheCause cause) {
         case CACHE_CAUSE_RESUME: return STR("resuming");
         case CACHE_CAUSE_TTL: return STR("the cache expiring");
         case CACHE_CAUSE_TRAIL: return STR("a trailing cache write");
+        case CACHE_CAUSE_VERSION: return STR("changing the reply version");
+        case CACHE_CAUSE_EDIT: return STR("editing a reply");
     }
     return STR("none");
 }
