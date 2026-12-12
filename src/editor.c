@@ -126,21 +126,17 @@ static i32 editor_run(const EditorCmd *cmd, Str text, size_t cursor,
     tui_resume();
 
     if (WIFSIGNALED(status)) {
-        snprintf(err, err_cap,
-                 "the editor stopped on signal %d; the draft is unchanged",
+        snprintf(err, err_cap, "the editor stopped on signal %d",
                  WTERMSIG(status));
         return -1;
     }
     i32 code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     if (code == EDITOR_NO_EXEC) {
-        snprintf(err, err_cap,
-                 "no supported editor found on PATH; the draft is unchanged");
+        snprintf(err, err_cap, "no supported editor found on PATH");
         return -1;
     }
     if (code != 0) {
-        snprintf(err, err_cap,
-                 "the editor exited with status %d; the draft is unchanged",
-                 code);
+        snprintf(err, err_cap, "the editor exited with status %d", code);
         return -1;
     }
     return 0;
@@ -167,7 +163,7 @@ static b8 editor_file_open(EditorFile *f, Str text, char *err, size_t err_cap) {
     f->path[0] = '\0';
     if (n <= 0 || (size_t)n >= sizeof f->dir || !mkdtemp(f->dir)) {
         f->dir[0] = '\0';
-        snprintf(err, err_cap, "could not make a directory for the draft");
+        snprintf(err, err_cap, "could not make a directory for the text");
         return false;
     }
     n = snprintf(f->path, sizeof f->path, "%s/" EDITOR_FILE, f->dir);
@@ -178,12 +174,12 @@ static b8 editor_file_open(EditorFile *f, Str text, char *err, size_t err_cap) {
             : -1;
     if (fd < 0) {
         f->path[0] = '\0';
-        snprintf(err, err_cap, "could not write the draft to a file");
+        snprintf(err, err_cap, "could not write the text to a file");
         return false;
     }
     b8 wrote = editor_write_all(fd, text);
     if (close(fd) != 0) wrote = false;
-    if (!wrote) snprintf(err, err_cap, "could not write the draft to a file");
+    if (!wrote) snprintf(err, err_cap, "could not write the text to a file");
     return wrote;
 }
 
@@ -215,8 +211,7 @@ EditorResult editor_edit(Str text, size_t cursor, Arena *scratch, Str *out,
     editor_file_drop(&file);
     if (st == FILE_TOO_LARGE) return EDITOR_TOO_BIG;
     if (st != FILE_OK) {
-        snprintf(err, err_cap,
-                 "could not read the saved draft back; the draft is unchanged");
+        snprintf(err, err_cap, "could not read the saved text back");
         return EDITOR_FAILED;
     }
     if (saved.n && saved.p[saved.n - 1] == '\n' && !str_eq(saved, text))

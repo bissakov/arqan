@@ -673,50 +673,125 @@ static b8 sess_put_media(SessOut *o, Str dir, const Conv *c, size_t i,
     return true;
 }
 
+static b8 sess_out_row(SessOut *o, Str dir, const Conv *c, size_t i, char *err,
+                       size_t err_cap) {
+    const char *role = c->role[i] == M_USER   ? "user"
+                       : c->role[i] == M_TOOL ? "tool"
+                                              : "assistant";
+    sess_out_putf(o, "{\"role\":\"%s\"", role);
+    if (c->tool_call_id[i].n) {
+        sess_out_puts(o, STR(",\"id\":"));
+        sess_out_json(o, c->tool_call_id[i]);
+    }
+    if (c->tool_name[i].n) {
+        sess_out_puts(o, STR(",\"name\":"));
+        sess_out_json(o, c->tool_name[i]);
+    }
+    if (c->role[i] == M_ASSISTANT && c->has_tool_call[i] && !c->tool_name[i].n)
+        sess_out_puts(o, STR(",\"calls\":true"));
+    if (c->anthropic_thinking[i].n) {
+        sess_out_puts(o, STR(",\"anthropic_thinking\":"));
+        sess_out_puts(o, c->anthropic_thinking[i]);
+    }
+    if (c->shell_out[i].n) {
+        sess_out_puts(o, STR(",\"output\":"));
+        sess_out_json(o, c->shell_out[i]);
+    }
+    if (!sess_put_media(o, dir, c, i, err, err_cap)) return false;
+    if (c->ms[i]) sess_out_putf(o, ",\"ms\":%u", c->ms[i]);
+    if (c->sent_at[i] > 0)
+        sess_out_putf(o, ",\"sent_at\":%lld", (long long)c->sent_at[i]);
+    sess_out_puts(o, STR(",\"content\":"));
+    sess_out_json(o, c->text[i]);
+    sess_out_putc(o, '}');
+    return true;
+}
+
+/* ---- saved reply versions ------------------------------------------------
+ * The file records versions as the steps that made them, and replay repeats
+ * those steps: `version_new` starts one at `at`, keeping the rows before it
+ * as a version; `version_end` stores the rows written since; `version_show`
+ * swaps in a stored one; `version_cut` marks the reply at `at` as cut short.
+ */
+static void sess_out_version_new(SessOut *o, const VersionSet *s) {
+    sess_out_putf(o, "{\"type\":\"version_new\",\"at\":%zu}\n", s->at);
+}
+
+static void sess_out_version_end(SessOut *o, b8 interrupted) {
+    sess_out_putf(o, "{\"type\":\"version_end\"%s}\n",
+                  interrupted ? ",\"interrupted\":true" : "");
+}
+
+static void sess_out_version_cut(SessOut *o, size_t at) {
+    sess_out_putf(o, "{\"type\":\"version_cut\",\"at\":%zu}\n", at);
+}
+
+static void sess_out_version_op(SessOut *o, const Conv *c, VersionOp op) {
+    const VersionSet *s = &c->versions->set;
+    switch (op) {
+        case VERSION_OP_NONE: return;
+        case VERSION_OP_NEW: sess_out_version_new(o, s); return;
+        case VERSION_OP_END:
+            sess_out_version_end(o, s->interrupted[s->shown]);
+            return;
+        case VERSION_OP_SHOW:
+            sess_out_putf(o, "{\"type\":\"version_show\",\"index\":%zu}\n",
+                          s->shown);
+            return;
+        case VERSION_OP_CUT: sess_out_version_cut(o, s->at); return;
+    }
+}
+
+static b8 sess_out_rows(SessOut *o, Str dir, const Conv *c, size_t from,
+                        size_t to, char *err, size_t err_cap) {
+    for (size_t i = from; i < to; i++) {
+        if (c->role[i] == M_SYSTEM) continue;
+        if (!sess_out_row(o, dir, c, i, err, err_cap)) return false;
+        sess_out_putc(o, '\n');
+    }
+    return true;
+}
+
+static b8 sess_out_versions(SessOut *o, Str dir, const Conv *c, char *err,
+                            size_t err_cap) {
+    const ConvVersions *v = c->versions;
+    const VersionSet *s = &v->set;
+    for (size_t k = 0; k < s->n; k++) {
+        if (k) sess_out_version_new(o, s);
+        if (!sess_out_rows(o, dir, &v->rows, s->first[k],
+                           s->first[k] + s->count[k], err, err_cap))
+            return false;
+        if (!k && s->interrupted[0]) sess_out_version_cut(o, s->at);
+        if (k) sess_out_version_end(o, s->interrupted[k]);
+    }
+    if (s->generating) {
+        sess_out_version_new(o, s);
+        return sess_out_rows(o, dir, c, s->at, c->n, err, err_cap);
+    }
+    if (s->shown + 1 < s->n) sess_out_version_op(o, c, VERSION_OP_SHOW);
+    return true;
+}
+
 static b8 sess_out_conv(SessOut *o, Str dir, const Conv *c, size_t from,
                         b8 elide, size_t touched_from, char *err,
                         size_t err_cap) {
     if (elide)
         sess_out_putf(o, "{\"type\":\"elide\",\"start\":%zu}\n",
                       c->elide_start);
-    for (size_t i = from; i < c->n; i++) {
-        if (c->role[i] == M_SYSTEM) continue;
-        const char *role = c->role[i] == M_USER   ? "user"
-                           : c->role[i] == M_TOOL ? "tool"
-                                                  : "assistant";
-        sess_out_putf(o, "{\"role\":\"%s\"", role);
-        if (c->tool_call_id[i].n) {
-            sess_out_puts(o, STR(",\"id\":"));
-            sess_out_json(o, c->tool_call_id[i]);
-        }
-        if (c->tool_name[i].n) {
-            sess_out_puts(o, STR(",\"name\":"));
-            sess_out_json(o, c->tool_name[i]);
-        }
-        if (c->role[i] == M_ASSISTANT && c->has_tool_call[i]
-            && !c->tool_name[i].n)
-            sess_out_puts(o, STR(",\"calls\":true"));
-        if (c->anthropic_thinking[i].n) {
-            sess_out_puts(o, STR(",\"anthropic_thinking\":"));
-            sess_out_puts(o, c->anthropic_thinking[i]);
-        }
-        if (c->shell_out[i].n) {
-            sess_out_puts(o, STR(",\"output\":"));
-            sess_out_json(o, c->shell_out[i]);
-        }
-        if (!sess_put_media(o, dir, c, i, err, err_cap)) return false;
-        if (c->ms[i]) sess_out_putf(o, ",\"ms\":%u", c->ms[i]);
-        if (c->sent_at[i] > 0)
-            sess_out_putf(o, ",\"sent_at\":%lld", (long long)c->sent_at[i]);
-        sess_out_puts(o, STR(",\"content\":"));
-        sess_out_json(o, c->text[i]);
-        sess_out_puts(o, STR("}\n"));
-    }
+    b8 versions = !from && versions_total(c) && c->versions->set.at <= c->n;
+    if (!sess_out_rows(o, dir, c, from, versions ? c->versions->set.at : c->n,
+                       err, err_cap))
+        return false;
+    if (versions && !sess_out_versions(o, dir, c, err, err_cap)) return false;
+    if (!versions && !from && c->versions && c->versions->set.cut
+        && c->versions->set.at <= c->n)
+        sess_out_version_cut(o, c->versions->set.at);
     sess_out_touched(o, c, touched_from);
     return true;
 }
 
-b8 session_save(Session *s, const Conv *c, char *err, size_t err_cap) {
+static b8 sess_save(Session *s, const Conv *c, VersionOp op, size_t edited,
+                    char *err, size_t err_cap) {
     if (err_cap) err[0] = '\0';
     if (s->read_only) {
         snprintf(err, err_cap, "this session is live in another " AGENT_NAME);
@@ -733,8 +808,10 @@ b8 session_save(Session *s, const Conv *c, char *err, size_t err_cap) {
     }
     b8 elide_moved = c->elide_start != s->elide_written;
     b8 touched_moved = s->touched_written < c->touched_n;
-    if (s->written >= c->n && !elide_moved && !touched_moved) return true;
-    b8 pending = elide_moved || touched_moved;
+    b8 has_op = op != VERSION_OP_NONE || edited != CONV_NONE;
+    if (s->written >= c->n && !elide_moved && !touched_moved && !has_op)
+        return true;
+    b8 pending = elide_moved || touched_moved || has_op;
     for (size_t i = s->written; i < c->n && !pending; i++)
         if (c->role[i] != M_SYSTEM) pending = true;
     if (!pending) {
@@ -796,8 +873,19 @@ b8 session_save(Session *s, const Conv *c, char *err, size_t err_cap) {
     SessOut out = {.fd = fd};
     if (created) sess_out_metadata(&out, s->title);
     if (newline) sess_out_putc(&out, '\n');
-    b8 serialized = sess_out_conv(&out, dir, c, s->written, elide_moved,
-                                  s->touched_written, err, err_cap);
+    b8 op_first = op == VERSION_OP_NEW || op == VERSION_OP_SHOW;
+    if (op_first) sess_out_version_op(&out, c, op);
+    b8 serialized =
+        sess_out_conv(&out, dir, c, op_first ? c->n : s->written, elide_moved,
+                      s->touched_written, err, err_cap);
+    if (serialized && (op == VERSION_OP_END || op == VERSION_OP_CUT))
+        sess_out_version_op(&out, c, op);
+    if (serialized && edited != CONV_NONE) {
+        sess_out_putf(&out, "{\"type\":\"reply_edit\",\"index\":%zu", edited);
+        sess_out_puts(&out, STR(",\"content\":"));
+        sess_out_json(&out, c->text[edited]);
+        sess_out_puts(&out, STR("}\n"));
+    }
     b8 ok = serialized && sess_out_flush(&out) && fsync(fd) == 0;
     i32 saved = out.error ? out.error : ok ? 0 : errno;
     if (!ok) {
@@ -836,6 +924,30 @@ b8 session_save(Session *s, const Conv *c, char *err, size_t err_cap) {
         s->sync_dir = false;
     }
     return true;
+}
+
+b8 session_save(Session *s, const Conv *c, char *err, size_t err_cap) {
+    return sess_save(s, c, VERSION_OP_NONE, CONV_NONE, err, err_cap);
+}
+
+b8 session_save_version(Session *s, const Conv *c, VersionOp op, char *err,
+                        size_t err_cap) {
+    b8 op_first = op == VERSION_OP_NEW || op == VERSION_OP_SHOW;
+    if (!c->versions || (op_first && !s->written)) {
+        if (err_cap) snprintf(err, err_cap, "the session is not saved yet");
+        return false;
+    }
+    return sess_save(s, c, op, CONV_NONE, err, err_cap);
+}
+
+b8 session_save_edit(Session *s, const Conv *c, size_t slot, char *err,
+                     size_t err_cap) {
+    if (slot >= c->n) {
+        if (err_cap) snprintf(err, err_cap, "that message does not exist");
+        return false;
+    }
+    return sess_save(s, c, VERSION_OP_NONE,
+                     slot < s->written ? slot : CONV_NONE, err, err_cap);
 }
 
 b8 session_update_tool(Session *s, const Conv *c, size_t slot, char *err,
@@ -1377,6 +1489,55 @@ static b8 sess_answer_pending(Conv *c) {
     return true;
 }
 
+static b8 sess_index(const JVal *v, Str key, size_t limit, size_t *out) {
+    const JVal *n = json_get(v, key);
+    if (!n || n->type != J_NUM || n->u.n < 0 || n->u.n >= (f64)limit
+        || (f64)(size_t)n->u.n != n->u.n)
+        return false;
+    *out = (size_t)n->u.n;
+    return true;
+}
+
+static void sess_version_new(const JVal *v, Conv *c) {
+    size_t at = 0;
+    if (!sess_index(v, STR("at"), c->n + 1, &at)) return;
+    sess_answer_pending(c);
+    if (versions_begin(c, at) != VERSION_KEPT) conv_truncate(c, at);
+}
+
+static void sess_version_end(const JVal *v, Conv *c) {
+    sess_answer_pending(c);
+    versions_end(c, json_bool(v, STR("interrupted")));
+}
+
+static void sess_version_show(const JVal *v, Conv *c) {
+    size_t k = 0;
+    if (sess_index(v, STR("index"), AGENT_MAX_VERSIONS, &k))
+        versions_show(c, k);
+}
+
+static void sess_version_cut(const JVal *v, Conv *c) {
+    size_t at = 0;
+    if (!versions_total(c) && sess_index(v, STR("at"), c->n + 1, &at))
+        versions_mark_cut(c, at);
+}
+
+static void sess_reply_edit(const JVal *v, Conv *c, Arena *persist) {
+    size_t i = 0;
+    const JVal *content = json_get(v, STR("content"));
+    if (!sess_index(v, STR("index"), c->n, &i) || !conv_is_reply(c, i)
+        || !content || content->type != J_STR || !str_trim(content->u.s).n)
+        return;
+    Str text = str_dup(persist, content->u.s);
+    if (text.p) conv_set_reply(c, i, text);
+}
+
+static void sess_versions_finish(Conv *c) {
+    if (versions_generating(c)) versions_end(c, true);
+    if (versions_total(c) && versions_run_start(c) != c->versions->set.at)
+        versions_drop(c);
+}
+
 b8 session_apply(Session *s, Str src, Str path, Str name, Conv *c,
                  Arena *persist, Arena *scratch) {
     sess_lock_release(s);
@@ -1424,6 +1585,16 @@ b8 session_apply(Session *s, Str src, Str path, Str name, Conv *c,
                     elide = (size_t)at->u.n;
             } else if (str_eq(type, STR("touched"))) {
                 conv_touch(c, persist, json_str(v, STR("path")));
+            } else if (str_eq(type, STR("version_new"))) {
+                sess_version_new(v, c);
+            } else if (str_eq(type, STR("version_end"))) {
+                sess_version_end(v, c);
+            } else if (str_eq(type, STR("version_show"))) {
+                sess_version_show(v, c);
+            } else if (str_eq(type, STR("version_cut"))) {
+                sess_version_cut(v, c);
+            } else if (str_eq(type, STR("reply_edit"))) {
+                sess_reply_edit(v, c, persist);
             } else if (str_eq(type, STR("tool_update"))) {
                 Str id = json_str(v, STR("id"));
                 size_t slot = CONV_NONE;
@@ -1496,5 +1667,6 @@ b8 session_apply(Session *s, Str src, Str path, Str name, Conv *c,
     s->elide_written = c->elide_start;
     s->touched_written = c->touched_n;
     if (!sess_answer_pending(c)) ok = false;
+    sess_versions_finish(c);
     return ok;
 }

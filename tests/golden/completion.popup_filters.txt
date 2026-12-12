@@ -14,8 +14,8 @@
 |                    type a message and press Enter to begin
 |
 |
-|
-|  › /editor  Write the message in your editor (Ctrl-G)
+|  › /edit    Edit the last reply in your editor
+|    /editor  Write the message in your editor (Ctrl-G)
 |    /exit    Quit arqan
 |    /export  Export this session as Markdown
 |

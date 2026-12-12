@@ -89,6 +89,7 @@ i32 http_get(const char *base_url, const char *path, const char *api_key,
 #include "theme.c"
 #include "progress.c"
 #include "provider.c"
+#include "versions.c"
 #include "thumb.c"
 #include "passage.c"
 #include "pdf.c"
@@ -1051,6 +1052,147 @@ static void conv_touch_keeps_a_bounded_unique_list(void) {
     conv_truncate(&c, 1);
     CHECK(c.touched_n == 0);
     CHECK(!c.touched_overflow);
+}
+
+static void versions_swap_the_last_run(void) {
+    WITH_ARENA(a, 4 << 20);
+    Conv c;
+    static ConvVersions v;
+    CHECK(conv_init(&c, &a, 16));
+    CHECK(versions_init(&v, &a));
+    conv_set_versions(&c, &v);
+    conv_add(&c, M_SYSTEM, STR("sys"));
+    conv_add(&c, M_USER, STR("q"));
+    conv_add(&c, M_ASSISTANT, STR("one"));
+    CHECK(versions_run_start(&c) == 2);
+    CHECK(!versions_kept_at(&c, 2));
+    CHECK(!versions_mark_cut(&c, CONV_NONE));
+    CHECK(!versions_mark_cut(&c, 4));
+    CHECK(versions_mark_cut(&c, 2));
+    CHECK(versions_total(&c) == 0);
+
+    CHECK(versions_begin(&c, 2) == VERSION_KEPT);
+    CHECK(c.n == 2);
+    CHECK(versions_total(&c) == 2 && versions_generating(&c));
+    CHECK(v.set.interrupted[0] && !v.set.cut);
+    CHECK(versions_begin(&c, 2) == VERSION_OFF);
+    CHECK(!versions_show(&c, 0));
+    conv_add(&c, M_ASSISTANT, STR("two a"));
+    conv_add(&c, M_ASSISTANT, STR("two b"));
+    CHECK(versions_end(&c, false) == VERSION_KEPT);
+    CHECK(v.set.n == 2 && v.set.shown == 1 && !v.set.interrupted[1]);
+    CHECK(versions_kept_at(&c, 2) && !versions_kept_at(&c, 3));
+
+    CHECK(versions_show(&c, 0));
+    CHECK(c.n == 3 && str_eq(c.text[2], STR("one")));
+    CHECK(versions_show(&c, 1));
+    CHECK(c.n == 4 && str_eq(c.text[3], STR("two b")));
+    CHECK(!versions_show(&c, 2));
+
+    CHECK(versions_begin(&c, 2) == VERSION_KEPT);
+    CHECK(c.n == 2 && v.set.n == 2 && v.set.shown == 2);
+    CHECK(versions_end(&c, true) == VERSION_KEPT);
+    CHECK(versions_total(&c) == 3 && v.set.count[2] == 0);
+    CHECK(v.set.interrupted[2]);
+
+    conv_truncate(&c, 2);
+    CHECK(versions_total(&c) == 3);
+    conv_truncate(&c, 1);
+    CHECK(versions_total(&c) == 0 && v.rows.n == 0);
+}
+
+static void conv_set_reply_keeps_the_stored_version(void) {
+    WITH_ARENA(a, 4 << 20);
+    Conv c;
+    static ConvVersions v;
+    CHECK(conv_init(&c, &a, 16));
+    CHECK(versions_init(&v, &a));
+    conv_set_versions(&c, &v);
+    conv_add(&c, M_SYSTEM, STR("sys"));
+    conv_add(&c, M_USER, STR("q"));
+    conv_add(&c, M_ASSISTANT, STR("one"));
+    CHECK(versions_begin(&c, 2) == VERSION_KEPT);
+    conv_add_assistant_calls(&c, STR(""));
+    conv_add(&c, M_ASSISTANT, STR("two"));
+    CHECK(versions_end(&c, false) == VERSION_KEPT);
+    size_t bytes = v.set.bytes;
+
+    CHECK(!conv_is_reply(&c, 1) && !conv_is_reply(&c, 2));
+    conv_set_reply(&c, 2, STR("call text"));
+    CHECK(str_eq(c.text[2], STR("")));
+    conv_set_reply(&c, 3, STR("two, edited"));
+    CHECK(str_eq(c.text[3], STR("two, edited")));
+    CHECK(v.set.bytes == bytes + 8);
+    CHECK(versions_show(&c, 0) && str_eq(c.text[2], STR("one")));
+    CHECK(versions_show(&c, 1) && str_eq(c.text[3], STR("two, edited")));
+}
+
+static void versions_cut_mark_applies_to_its_run_only(void) {
+    WITH_ARENA(a, 4 << 20);
+    Conv c;
+    static ConvVersions v;
+    CHECK(conv_init(&c, &a, 16));
+    CHECK(versions_init(&v, &a));
+    conv_set_versions(&c, &v);
+    conv_add(&c, M_SYSTEM, STR("sys"));
+    conv_add(&c, M_USER, STR("q"));
+    conv_add(&c, M_ASSISTANT, STR("cut"));
+    versions_mark_cut(&c, 2);
+    conv_add(&c, M_USER, STR("next"));
+    conv_add(&c, M_ASSISTANT, STR("whole"));
+    CHECK(versions_begin(&c, 4) == VERSION_KEPT);
+    CHECK(!v.set.interrupted[0]);
+    versions_drop(&c);
+
+    versions_mark_cut(&c, 4);
+    conv_truncate(&c, 3);
+    conv_add(&c, M_USER, STR("again"));
+    conv_add(&c, M_ASSISTANT, STR("whole"));
+    CHECK(versions_begin(&c, 4) == VERSION_KEPT);
+    CHECK(!v.set.interrupted[0]);
+}
+
+static void versions_stop_at_their_limits(void) {
+    WITH_ARENA(a, 4 << 20);
+    Conv c;
+    static ConvVersions v;
+    CHECK(conv_init(&c, &a, 8));
+    CHECK(versions_init(&v, &a));
+    CHECK(versions_begin(&c, 0) == VERSION_OFF);
+    conv_set_versions(&c, &v);
+    conv_add(&c, M_SYSTEM, STR("sys"));
+    conv_add(&c, M_USER, STR("q"));
+    for (size_t k = 0; k < AGENT_MAX_VERSIONS; k++) {
+        CHECK(versions_begin(&c, 2) == VERSION_KEPT);
+        conv_add(&c, M_ASSISTANT, STR("again"));
+        CHECK(versions_end(&c, false) == VERSION_KEPT);
+    }
+    CHECK(versions_total(&c) == AGENT_MAX_VERSIONS);
+    CHECK(versions_begin(&c, 2) == VERSION_TOO_MANY);
+    CHECK(c.n == 3);
+
+    static char big[AGENT_MAX_VERSION_BYTES / 2 + 1];
+    memset(big, 'x', sizeof big);
+    conv_truncate(&c, 1);
+    conv_add(&c, M_USER, STR("q"));
+    conv_add(&c, M_ASSISTANT, (Str){big, sizeof big});
+    CHECK(versions_begin(&c, 2) == VERSION_KEPT);
+    conv_add(&c, M_ASSISTANT, (Str){big, sizeof big});
+    CHECK(versions_end(&c, false) == VERSION_TOO_BIG);
+    CHECK(versions_total(&c) == 1 && v.set.shown == 0);
+    CHECK(c.n == 3 && c.text[2].n == sizeof big);
+
+    Conv wide;
+    CHECK(conv_init(&wide, &a, AGENT_MAX_VERSION_ROWS + 2));
+    conv_set_versions(&wide, &v);
+    versions_drop(&wide);
+    conv_add(&wide, M_SYSTEM, STR("sys"));
+    conv_add(&wide, M_USER, STR("q"));
+    for (size_t i = 0; i < AGENT_MAX_VERSION_ROWS; i++)
+        conv_add(&wide, M_ASSISTANT, STR("row"));
+    CHECK(versions_begin(&wide, 2) == VERSION_TOO_LONG);
+    CHECK(versions_total(&wide) == 1 && !versions_generating(&wide));
+    CHECK(wide.n == AGENT_MAX_VERSION_ROWS + 2);
 }
 
 static void conv_clone_carries_the_touched_list(void) {
@@ -2491,6 +2633,10 @@ int main(void) {
     RUN(progress_checkpoint_survives_a_short_arena);
 
     RUN(conv_touch_keeps_a_bounded_unique_list);
+    RUN(versions_swap_the_last_run);
+    RUN(versions_cut_mark_applies_to_its_run_only);
+    RUN(conv_set_reply_keeps_the_stored_version);
+    RUN(versions_stop_at_their_limits);
     RUN(conv_clone_carries_the_touched_list);
     RUN(conv_media_fit_keeps_requests_within_the_budget);
     RUN(conv_media_fit_sends_everything_under_the_budget);

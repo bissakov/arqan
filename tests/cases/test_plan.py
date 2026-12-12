@@ -30,11 +30,14 @@ def submit_plan(ctx, plan: str = PLAN) -> str:
 
 
 def test_shift_tab_switches_mode(ctx):
-    """Shift+Tab names the new mode on the status line and in the notice."""
+    """Shift+Tab steps Build, Plan, Chat and names each in the notice."""
     s = ctx.spawn()
     assert s.status_field(2) == "build", s.status_line()
     to_plan(s)
     s.wait_text("plan mode: read-only")
+    s.key("shift-tab")
+    wait_mode(s, "chat")
+    s.wait_text("chat mode: the agent talks")
     s.key("shift-tab")
     wait_mode(s, "build")
     s.wait_text("build mode: the agent edits")
@@ -362,7 +365,7 @@ def test_no_ends_the_turn_and_stays_in_plan_mode(ctx):
     # the rejection reached the model and nothing else was asked of it
     assert len(ctx.mock.requests) == 1, ctx.mock.requests
     s.submit("/mode")  # the composer is live again
-    wait_mode(s, "build")
+    wait_mode(s, "chat")
 
 
 def test_escape_out_of_the_question_is_a_no(ctx):

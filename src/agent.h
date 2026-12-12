@@ -75,6 +75,9 @@ _Static_assert((AGENT_MAX_IMAGE_BYTES + 2) / 3 * 4 + 1024
 #define AGENT_MAX_PATCH_HUNKS     512
 #define AGENT_MAX_PATCH_NOTES     4
 #define AGENT_MAX_TOUCHED         256
+#define AGENT_MAX_VERSIONS        32
+#define AGENT_MAX_VERSION_ROWS    2048
+#define AGENT_MAX_VERSION_BYTES   (8u << 20)
 #define AGENT_PATCH_CONTEXT_LINES 5
 #define AGENT_PATCH_AROUND_LINES  2
 #define AGENT_PATCH_FIT_ANCHORS   8
@@ -717,11 +720,12 @@ b8 model_profiles_delete(Str provider, Arena *scratch);
 
 /* ---- agent modes ---------------------------------------------------------
  * Build carries the work out; Plan reads and proposes, handing over through
- * the submit_plan tool. The mode decides which system prompt slot 0 holds
- * and which tools the registry offers, so "read-only" is a property of the
- * registry rather than a request made in the prompt.
+ * the submit_plan tool; Chat talks, with the web tools only, and keeps other
+ * versions of the last reply. The mode decides which system prompt slot 0
+ * holds and which tools the registry offers, so "read-only" is a property of
+ * the registry rather than a request made in the prompt.
  */
-typedef enum { MODE_BUILD = 0, MODE_PLAN } AgentMode;
+typedef enum { MODE_BUILD = 0, MODE_PLAN, MODE_CHAT } AgentMode;
 
 
 typedef enum { PERMISSION_ASK = 0, PERMISSION_FREE } PermissionPolicy;
@@ -755,6 +759,7 @@ typedef enum {
     CONF_API_KEY,
     CONF_MAX_TOKENS,
     CONF_MAX_MESSAGES,
+    CONF_TEMPERATURE,
     CONF_STREAM,
     CONF_MODE,
     CONF_PERMISSIONS,
@@ -916,10 +921,13 @@ typedef struct {
     b8 model_set;
     Str system_prompt;
     Str plan_prompt;
-    PromptSources system_sources, plan_sources;
+    Str chat_prompt;
+    PromptSources system_sources, plan_sources, chat_sources;
     AgentMode mode;
+    b8 mode_from_project;
     PermissionPolicy permissions;
     i32 max_tokens;
+    i32 temperature_centi;
 
     size_t max_messages;
     b8 stream;
@@ -1203,6 +1211,7 @@ typedef b8 (*ToolRun)(Str args_json, Arena *scratch, Buf *out, char *err,
 
 #define TOOL_INTERACTIVE 8u
 #define TOOL_IN_SUB      16u
+#define TOOL_IN_CHAT     32u
 
 typedef enum { TOOL_FOR_MAIN, TOOL_FOR_SUB } ToolAudience;
 
@@ -1248,6 +1257,8 @@ void tools_set_interactive(b8 interactive);
 b8 tools_available(const ToolRegistry *r, size_t id, AgentMode mode);
 b8 tools_available_to(const ToolRegistry *r, size_t id, AgentMode mode,
                       ToolAudience audience);
+u8 tools_mode_bit(AgentMode mode);
+b8 tools_any_available(const ToolRegistry *r, ToolAudience audience);
 Str tools_desc_for(const ToolRegistry *r, size_t id, AgentMode mode,
                    ToolAudience audience);
 size_t tools_find(const ToolRegistry *r, Str name);
@@ -1483,9 +1494,13 @@ Str prompt_build(const ToolRegistry *tools, Str configured, Arena *persist,
 
 Str prompt_build_plan(const ToolRegistry *tools, Arena *persist, Arena *scratch,
                       PromptSources *sources, char *err, size_t err_cap);
+Str prompt_build_chat(const ToolRegistry *tools, Arena *persist, Arena *scratch,
+                      PromptSources *sources, char *err, size_t err_cap);
 Str prompt_compact(void);
+Str prompt_compact_chat(void);
 Str prompt_sub(const ToolRegistry *tools, AgentMode mode, Arena *a);
 Str prompt_compact_ask(void);
+Str prompt_compact_ask_chat(void);
 
 Str prompt_title(void);
 
@@ -1637,6 +1652,8 @@ typedef enum { M_SYSTEM = 0, M_USER, M_ASSISTANT, M_TOOL } MRole;
 
 #define CONV_NONE ((size_t)-1)
 
+struct ConvVersions;
+
 typedef struct {
     MRole *role;
     Str *text;
@@ -1660,6 +1677,7 @@ typedef struct {
     size_t image_cut;
     u16 image_cut_k;
     size_t checkpoint;
+    struct ConvVersions *versions;
     size_t n, cap;
 } Conv;
 
@@ -1720,6 +1738,54 @@ b8 conv_round_start(const Conv *c, size_t i);
 
 b8 conv_compact_head(Conv *c, size_t keep, Str checkpoint);
 void conv_set_checkpoint(Conv *c, size_t i);
+
+/* ---- reply versions ------------------------------------------------------
+ * Chat mode keeps other versions of the last reply. A version is the run of
+ * rows from `at`, the slot after the last message the user typed. Stored
+ * versions sit back to back in `rows`; the shown one is also live in the
+ * Conv. While `generating`, the version at `shown` is being written and is
+ * not stored yet. `cut` marks a live run at `at` that ended early before any
+ * version was stored.
+ *
+ * INVARIANT: the Strs in `rows` point into the persist arena. Anything that
+ * rewinds that arena truncates the Conv below `at` first, which drops them.
+ */
+typedef struct {
+    size_t first[AGENT_MAX_VERSIONS];
+    size_t count[AGENT_MAX_VERSIONS];
+    b8 interrupted[AGENT_MAX_VERSIONS];
+    size_t n, shown, at, bytes;
+    b8 generating, cut;
+} VersionSet;
+
+typedef struct ConvVersions {
+    Conv rows;
+    VersionSet set;
+} ConvVersions;
+
+typedef enum {
+    VERSION_KEPT = 0,
+    VERSION_OFF,
+    VERSION_TOO_MANY,
+    VERSION_TOO_BIG,
+    VERSION_TOO_LONG,
+} VersionStatus;
+
+b8 versions_init(ConvVersions *v, Arena *persist);
+void conv_set_versions(Conv *c, ConvVersions *v);
+size_t versions_total(const Conv *c);
+b8 versions_generating(const Conv *c);
+b8 versions_kept_at(const Conv *c, size_t at);
+void versions_drop(Conv *c);
+size_t versions_run_start(const Conv *c);
+b8 versions_mark_cut(Conv *c, size_t at);
+VersionStatus versions_begin(Conv *c, size_t at);
+VersionStatus versions_end(Conv *c, b8 interrupted);
+b8 versions_show(Conv *c, size_t k);
+b8 conv_is_reply(const Conv *c, size_t i);
+/* Sets the text of reply `i`, and of its stored copy when it is part of the
+ * version on screen. */
+void conv_set_reply(Conv *c, size_t i, Str text);
 
 /* ---- /diff ---------------------------------------------------------------
  * The unified diff git reports for the files in `Conv.touched`: tracked files
@@ -1903,6 +1969,17 @@ b8 session_begin(Session *s);
 void session_end(Session *s);
 void session_set_cleared(Session *s, b8 cleared);
 b8 session_save(Session *s, const Conv *c, char *err, size_t err_cap);
+typedef enum {
+    VERSION_OP_NONE = 0,
+    VERSION_OP_NEW,
+    VERSION_OP_END,
+    VERSION_OP_SHOW,
+    VERSION_OP_CUT
+} VersionOp;
+b8 session_save_version(Session *s, const Conv *c, VersionOp op, char *err,
+                        size_t err_cap);
+b8 session_save_edit(Session *s, const Conv *c, size_t slot, char *err,
+                     size_t err_cap);
 b8 session_update_tool(Session *s, const Conv *c, size_t slot, char *err,
                        size_t err_cap);
 
@@ -1951,6 +2028,8 @@ typedef struct {
     i32 idle_fd;
     const volatile sig_atomic_t *interrupt_flag;
     b8 cache_cold;
+    b8 chat_reply;
+    Str partial_text;
     size_t prompt_tokens;
     size_t completion_tokens;
     size_t cache_creation_tokens;
@@ -2229,6 +2308,8 @@ typedef enum {
     CACHE_CAUSE_RESUME,
     CACHE_CAUSE_TTL,
     CACHE_CAUSE_TRAIL,
+    CACHE_CAUSE_VERSION,
+    CACHE_CAUSE_EDIT,
 } CacheCause;
 
 typedef struct {
@@ -2593,6 +2674,7 @@ void render_batch_child_result(Str name, Str args, Str result, Arena *scratch,
 void render_plan(Str plan);
 void render_question(Str question);
 void render_note(Str note);
+void render_versions(size_t shown, size_t total, b8 interrupted);
 void render_task_header(u32 id, Str label, Str model, Str provider, b8 small,
                         b8 live);
 Str render_call_text(Str name, Str args, Arena *scratch, size_t *shown,

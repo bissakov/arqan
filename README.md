@@ -125,7 +125,17 @@ file picker.
 
 - **Build mode** is the default. The model can use every tool.
 - **Plan mode** allows only tools that read. The model ends with a plan for
-  you to approve. Switch with `/mode` or Shift+Tab.
+  you to approve.
+- **Chat mode** is for talking. The model can only search the web and fetch
+  pages. Right on an empty composer, or `/regen`, makes another version of
+  the last reply by redoing the whole turn; Left and Right move between
+  versions. The other versions are kept until your next message. A reply
+  cut short keeps the text that arrived. Chat mode skips `AGENTS.md`, and
+  summarizes a long chat as a story. A directory with `.arqan/CHAT.md` and
+  `.arqan/config.toml` (say `mode = "chat"`) works as a character: running
+  arqan there starts in it, and `/resume` lists its chats.
+
+Shift+Tab or `/mode` steps through the three modes.
 
 With `permissions = "ask"`, the default, arqan asks before it runs a shell
 command, writes or patches a file, calls an MCP tool, or reads outside the
@@ -147,13 +157,15 @@ subagents keep it. No child process gets your API keys. Set
 | `/resume` | Resume or delete a saved session from this directory |
 | `/fork` | Continue in a copy of this session |
 | `/rewind` | Go back to an earlier message and edit it |
+| `/regen` | Make another version of the last reply, in Chat mode (Right on an empty composer) |
 | `/compact` | Summarize this session and continue in a new one |
 | `/title` | Name this session; `/title auto` lets the small model do it |
 | `/export` | Export this session as Markdown |
 | `/model` | Pick a model from any provider; `next` or `prev` steps through favorites (Alt-M, Alt-Shift-M) |
 | `/provider` | Add, edit, remove, enable or disable a provider |
 | `/reasoning` | Step the reasoning level: `next` or `prev` (Alt-T, Alt-Shift-T) |
-| `/mode` | Switch between Build and Plan mode (Shift+Tab) |
+| `/mode` | Switch between Build, Plan and Chat mode (Shift+Tab) |
+| `/edit` | Edit the last reply in vi, vim or nvim |
 | `/editor` | Write the message in vi, vim or nvim (Ctrl-G) |
 | `/attach` | Attach an image, by path or from the clipboard (Ctrl-V) |
 | `/copy` | Copy the last reply to the clipboard |
@@ -263,7 +275,8 @@ A setting can come from several places. Later ones win:
 4. `.arqan/config.toml` in the working directory and each directory above
    it; the nearest one wins
 5. choices remembered in `$XDG_STATE_HOME/arqan/state.toml`, such as the
-   model you picked
+   model you picked. A `mode` set in a project file beats the remembered
+   one, and switching modes in that directory is not remembered.
 6. the chosen provider's section
 7. `ARQAN_*` environment variables
 8. command-line options
@@ -296,8 +309,9 @@ that others can write to.
 | `api_key` | | API key |
 | `max_tokens` | `32768` | Most tokens one reply may use |
 | `max_messages` | `4096` | Most messages in one conversation |
+| `temperature` | | Sampling temperature from 0 to 2, sent only in Chat mode with no reasoning level |
 | `stream` | `true` | Show a reply as it arrives |
-| `mode` | `build` | `build` or `plan` |
+| `mode` | `build` | `build`, `plan` or `chat` |
 | `permissions` | `ask` | `ask` or `free` |
 | `disable_tools` | | Comma-separated tools the model may not call |
 | `retries` | `4` | Retries for a failed request |
@@ -349,10 +363,12 @@ arqan uses the first system prompt it finds:
 3. `SYSTEM.md` in the arqan config directory
 4. the built-in prompt
 
-Plan mode reads `PLAN.md` from the same places instead.
+Plan mode reads `PLAN.md` and Chat mode reads `CHAT.md` from the same places
+instead.
 
 Every `AGENTS.md` from the working directory up to `/` is added after the
-prompt. Where two conflict, the one nearer the working directory wins.
+Build or Plan prompt. Where two conflict, the one nearer the working directory
+wins.
 
 ### Web search
 

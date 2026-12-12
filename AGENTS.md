@@ -146,6 +146,7 @@ function: thousands of call sites, unreviewable, and it lands on the paths
   `patch` touched this session, run without a shell and under a deadline.
 - `editor.c`: the composer draft, edited in vi, vim or nvim.
 - `provider.c`: OpenAI and Anthropic requests and responses.
+- `versions.c`: the versions of the last reply that Chat mode keeps.
 - `subagent.c`, `tasklog.c`: the read-only delegate behind the `task` tool,
   run in a worker process, and the event log it writes for its parent.
 - `context.c`: the context gauge.
@@ -170,7 +171,8 @@ bounds and rendering conventions instead of building a second path.
 - Settings resolve through one table in `config.c`: defaults, XDG config files,
   `.arqan/config.toml` in the working directory and each directory above it
   (the nearer file wins), the state file, the active provider, `ARQAN_<NAME>`,
-  then CLI options.
+  then CLI options. A project file that sets `mode` beats the state file, and
+  mode switches there are not remembered.
 - A project config file is untrusted. Each `k_conf` row has a `project` flag,
   and a project file may set only rows where it is true. Rows with it false
   include `api_key`, `base_url`, `permissions`, `notify_command`, `images`,
@@ -182,7 +184,7 @@ bounds and rendering conventions instead of building a second path.
   file if group or other permissions are set, and never copy the keys into
   shared config.
 - Prompts are documents, not config values. Project `AGENTS.md` files are
-  appended to the chosen system prompt.
+  appended to the Build and Plan prompts, not the Chat prompt.
 - Tool output is replayed to the provider, so bound it and say how to get the
   rest. Refuse oversized arguments instead of truncating them.
 - What a page leaves out goes to a spill file the result names. Spilling is

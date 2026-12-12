@@ -3587,7 +3587,9 @@ static void repaint(void) {
         }
         if (g_tui.status_visible[TUI_STATUS_MODE])
             put_status_field(
-                g_tui.mode == MODE_PLAN ? STR("plan") : STR("build"),
+                g_tui.mode == MODE_PLAN   ? STR("plan")
+                : g_tui.mode == MODE_CHAT ? STR("chat")
+                                          : STR("build"),
                 theme_sgr(g_tui.mode == MODE_PLAN ? THEME_WARNING : THEME_TEXT),
                 body_cols, &used, &have_field);
         if (g_tui.status_visible[TUI_STATUS_PROVIDER])
@@ -6772,7 +6774,9 @@ typedef enum {
     ED_REASONING_NEXT,
     ED_REASONING_PREV,
     ED_MODEL_NEXT,
-    ED_MODEL_PREV
+    ED_MODEL_PREV,
+    ED_VERSION_PREV,
+    ED_VERSION_NEXT
 } EdAction;
 
 static const char *step_command(EdAction action) {
@@ -6781,6 +6785,8 @@ static const char *step_command(EdAction action) {
         case ED_REASONING_PREV: return "/reasoning prev";
         case ED_MODEL_NEXT: return "/model next";
         case ED_MODEL_PREV: return "/model prev";
+        case ED_VERSION_PREV: return "/version prev";
+        case ED_VERSION_NEXT: return "/version next";
         default: return NULL;
     }
 }
@@ -7132,6 +7138,14 @@ static void ed_viewport(Ed *e) {
 }
 
 
+static void ed_version(Ed *e, i32 key, EdAction action) {
+    if (!e->n && g_tui.mode == MODE_CHAT && !g_tui.busy) {
+        e->action = action;
+        return;
+    }
+    edit_escape(key, e->buf, &e->n, &e->cur);
+}
+
 static void ed_home(Ed *e) {
     if (!e->n) {
         scroll_to_top();
@@ -7177,51 +7191,59 @@ static void ed_end(Ed *e) {
       e->action = ED_EDITOR;)                                                  \
     X(0x0c, "Ctrl-L", "Redraws the screen", g_tui.frame_valid = false;)
 
-#define COMPOSER_ESCAPE_KEYS(X)                                               \
-    X(KEY_NONE, TUI_KEY_ESC, "Dismisses, or goes back a message",             \
-      ed_escape(e);)                                                          \
-    X(KEY_UP, TUI_KEY_UP,                                                     \
-      "Moves to the previous entry, or the previous draft",                   \
-      ed_vertical(e, -1);)                                                    \
-    X(KEY_DOWN, TUI_KEY_DOWN, "Moves to the next entry, or the next draft",   \
-      ed_vertical(e, 1);)                                                     \
-    X(KEY_HOME, "Home",                                                       \
-      "Moves to the start of the line, or to the top of the transcript on "   \
-      "an empty composer",                                                    \
-      ed_home(e);)                                                            \
-    X(KEY_END, "End",                                                         \
-      "Moves to the end of the line, or to the bottom of the transcript on "  \
-      "an empty composer",                                                    \
-      ed_end(e);)                                                             \
-    X(KEY_TOP, "Ctrl-Home", "Scrolls to the top of the transcript",           \
-      scroll_to_top();                                                        \
-      ed_viewport(e);)                                                        \
-    X(KEY_BOTTOM, "Ctrl-End", "Scrolls to the bottom of the transcript",      \
-      tui_scroll_to_bottom();                                                 \
-      ed_viewport(e);)                                                        \
-    X(KEY_NEWLINE, "Alt/Shift-Enter", "Inserts a line break", ed_newline(e);) \
-    X(KEY_SHIFT_TAB, "Shift-Tab", "Switches between Build and Plan mode",     \
-      e->action = ED_MODE;)                                                   \
-    X(KEY_REASONING_NEXT, TUI_KEY_REASONING_NEXT,                             \
-      "Steps to the model's next reasoning level",                            \
-      e->action = ED_REASONING_NEXT;)                                         \
-    X(KEY_REASONING_PREV, TUI_KEY_REASONING_PREV,                             \
-      "Steps to the model's previous reasoning level",                        \
-      e->action = ED_REASONING_PREV;)                                         \
-    X(KEY_MODEL_NEXT, TUI_KEY_MODEL_NEXT,                                     \
-      "Switches to the next favorite model", e->action = ED_MODEL_NEXT;)      \
-    X(KEY_MODEL_PREV, TUI_KEY_MODEL_PREV,                                     \
-      "Switches to the previous favorite model", e->action = ED_MODEL_PREV;)  \
-    X(KEY_MOUSE_DOWN, "Click", "Starts a selection",                          \
-      sel_begin(g_mouse.row, g_mouse.col);                                    \
-      e->keep_sel = true;                                                     \
-      g_tui.click_down = zone_at_cell(g_mouse.row, g_mouse.col);)             \
-    X(KEY_MOUSE_DRAG, "Drag", "Extends the selection",                        \
-      sel_extend(g_mouse.row, g_mouse.col);                                   \
-      e->keep_sel = true;)                                                    \
-    X(KEY_MOUSE_MOVE, "", "",                                                 \
-      g_tui.hover_id = zone_at_cell(g_mouse.row, g_mouse.col);                \
-      e->keep_sel = true; e->vertical = true; e->keep_nav = true;)            \
+#define COMPOSER_ESCAPE_KEYS(X)                                                \
+    X(KEY_NONE, TUI_KEY_ESC, "Dismisses, or goes back a message",              \
+      ed_escape(e);)                                                           \
+    X(KEY_UP, TUI_KEY_UP,                                                      \
+      "Moves to the previous entry, or the previous draft",                    \
+      ed_vertical(e, -1);)                                                     \
+    X(KEY_DOWN, TUI_KEY_DOWN, "Moves to the next entry, or the next draft",    \
+      ed_vertical(e, 1);)                                                      \
+    X(KEY_LEFT, TUI_KEY_LEFT,                                                  \
+      "Moves back one glyph; in Chat mode on an empty composer, shows the "    \
+      "previous version of the reply",                                         \
+      ed_version(e, KEY_LEFT, ED_VERSION_PREV);)                               \
+    X(KEY_RIGHT, TUI_KEY_RIGHT,                                                \
+      "Moves forward one glyph; in Chat mode on an empty composer, shows the " \
+      "next version of the reply, or makes one after the newest",              \
+      ed_version(e, KEY_RIGHT, ED_VERSION_NEXT);)                              \
+    X(KEY_HOME, "Home",                                                        \
+      "Moves to the start of the line, or to the top of the transcript on "    \
+      "an empty composer",                                                     \
+      ed_home(e);)                                                             \
+    X(KEY_END, "End",                                                          \
+      "Moves to the end of the line, or to the bottom of the transcript on "   \
+      "an empty composer",                                                     \
+      ed_end(e);)                                                              \
+    X(KEY_TOP, "Ctrl-Home", "Scrolls to the top of the transcript",            \
+      scroll_to_top();                                                         \
+      ed_viewport(e);)                                                         \
+    X(KEY_BOTTOM, "Ctrl-End", "Scrolls to the bottom of the transcript",       \
+      tui_scroll_to_bottom();                                                  \
+      ed_viewport(e);)                                                         \
+    X(KEY_NEWLINE, "Alt/Shift-Enter", "Inserts a line break", ed_newline(e);)  \
+    X(KEY_SHIFT_TAB, "Shift-Tab",                                              \
+      "Switches between Build, Plan and Chat mode", e->action = ED_MODE;)      \
+    X(KEY_REASONING_NEXT, TUI_KEY_REASONING_NEXT,                              \
+      "Steps to the model's next reasoning level",                             \
+      e->action = ED_REASONING_NEXT;)                                          \
+    X(KEY_REASONING_PREV, TUI_KEY_REASONING_PREV,                              \
+      "Steps to the model's previous reasoning level",                         \
+      e->action = ED_REASONING_PREV;)                                          \
+    X(KEY_MODEL_NEXT, TUI_KEY_MODEL_NEXT,                                      \
+      "Switches to the next favorite model", e->action = ED_MODEL_NEXT;)       \
+    X(KEY_MODEL_PREV, TUI_KEY_MODEL_PREV,                                      \
+      "Switches to the previous favorite model", e->action = ED_MODEL_PREV;)   \
+    X(KEY_MOUSE_DOWN, "Click", "Starts a selection",                           \
+      sel_begin(g_mouse.row, g_mouse.col);                                     \
+      e->keep_sel = true;                                                      \
+      g_tui.click_down = zone_at_cell(g_mouse.row, g_mouse.col);)              \
+    X(KEY_MOUSE_DRAG, "Drag", "Extends the selection",                         \
+      sel_extend(g_mouse.row, g_mouse.col);                                    \
+      e->keep_sel = true;)                                                     \
+    X(KEY_MOUSE_MOVE, "", "",                                                  \
+      g_tui.hover_id = zone_at_cell(g_mouse.row, g_mouse.col);                 \
+      e->keep_sel = true; e->vertical = true; e->keep_nav = true;)             \
     X(KEY_MOUSE_UP, "", "", ed_mouse_up(e);)
 
 static const KeyRow k_composer_rows[] = {COMPOSER_KEYS(KEY_DOC)};
