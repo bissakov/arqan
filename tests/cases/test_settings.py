@@ -360,11 +360,11 @@ def test_the_toggles_are_not_commands_of_their_own(ctx):
 
 
 def test_the_mode_row_switches_mode(ctx):
-    """The same switch Shift+Tab makes, named on the status line."""
+    """The same switch Shift+Tab makes, shown by the composer marker."""
     s = ctx.spawn()
-    assert s.status_field(2) == "build", s.status_line()
+    assert s.mode() == "build", s.text()
     s.settings_act("Mode")
-    s.wait_for(lambda t: s.status_field(2) == "plan", "plan mode")
+    s.wait_for(lambda t: s.mode() == "plan", "plan mode")
     assert s.settings_option("Mode") == "Plan", s.text()
 
 
@@ -555,7 +555,7 @@ def test_state_precedence_is_below_environment_and_cli(ctx):
     assert req["max_tokens"] == 8192, req
     names = [t["function"]["name"] for t in req["tools"]]
     assert "bash" not in names and "read" in names and "write" in names, names
-    assert s.status_field(2) == "build", s.status_line()
+    assert s.mode() == "build", s.text()
 
 
 def test_persistence_failure_is_reported_but_the_change_applies(ctx):

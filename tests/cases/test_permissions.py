@@ -88,7 +88,7 @@ def test_user_shell_is_direct_even_in_plan_mode(ctx):
     """A user-entered bang command bypasses tool approvals and mode tools."""
     s = ctx.spawn(ARQAN_PERMISSIONS="ask")
     s.key("shift-tab")
-    s.wait_for(lambda t: s.status_field(2) == "plan", "plan mode")
+    s.wait_for(lambda t: s.mode() == "plan", "plan mode")
     s.submit("!printf direct > user-shell.txt")
     s.wait_text("exit 0")
     assert (ctx.work / "user-shell.txt").read_text() == "direct"

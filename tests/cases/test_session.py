@@ -71,7 +71,7 @@ def test_clear_command_clears_the_transcript(ctx):
     s.submit("first message")
     s.wait_text("remember this")
     s.wait_turn_done()
-    counted = s.status_field(5)
+    counted = s.status_field(4)
     assert counted.startswith("~"), f"the reply is estimated: {counted}"
     before = int(counted.lstrip("~"))
     assert before >= 500, s.status_line()
@@ -79,7 +79,7 @@ def test_clear_command_clears_the_transcript(ctx):
     s.submit("/clear")
     s.wait_for(lambda t: "remember this" not in t.text(), "transcript to clear")
     assert "first message" not in s.text()
-    emptied = s.status_field(5)
+    emptied = s.status_field(4)
     assert emptied.startswith("~"), f"nothing has measured it: {emptied}"
     assert int(emptied.lstrip("~")) <= before, s.status_line()
     assert s.PLACEHOLDER in s.text()

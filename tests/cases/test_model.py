@@ -489,7 +489,7 @@ def test_choosing_a_row_of_another_provider_moves_the_session(ctx):
     s.key("enter")
     s.wait_text("model: beta @ spare")
     assert s.status_field(1) == "beta", s.status_line()
-    assert s.status_field(3) == "spare", s.status_line()
+    assert s.status_field(2) == "spare", s.status_line()
     assert ctx.state().get("provider") == "spare", ctx.state()
     assert ctx.state().get("model") == "beta", ctx.state()
     stored = ctx.settings(ctx.config_file())
@@ -614,7 +614,7 @@ def test_a_provider_that_cannot_be_listed_is_reported_with_its_pins(ctx):
     s.key("enter")
     s.wait_text("model: delta @ dead")
     assert s.status_field(1) == "delta", s.status_line()
-    assert s.status_field(3) == "dead", s.status_line()
+    assert s.status_field(2) == "dead", s.status_line()
 
 
 def test_an_endpoint_that_is_down_does_not_log_a_transport_error(ctx):

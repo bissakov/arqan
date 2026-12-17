@@ -2567,8 +2567,8 @@ static Str help_build(Agent *ag) {
             "reveal "
             "or request API key values.\n\n"
             "## Effective configuration\n"));
-    buf_putf(&b, "- mode: %.*s\n", (i32)mode_name(cfg->mode).n,
-             mode_name(cfg->mode).p);
+    buf_putf(&b, "- mode: %.*s (composer marker: › build, ◇ plan, ○ chat)\n",
+             (i32)mode_name(cfg->mode).n, mode_name(cfg->mode).p);
     buf_putf(&b, "- permissions: %s\n",
              cfg->permissions == PERMISSION_FREE ? "free" : "ask");
     buf_putf(&b, "- API: %.*s\n", (i32)api_name(cfg->api).n,
@@ -2628,7 +2628,6 @@ static Str help_build(Agent *ag) {
         "state",
         "model",
         "reasoning effort",
-        "mode",
         "provider",
         "working directory",
         "context tokens",
@@ -4822,7 +4821,6 @@ static size_t statusline_build(void *ud) {
         STR("State"),
         STR("Model"),
         STR("Reasoning effort"),
-        STR("Mode"),
         STR("Provider"),
         STR("Working directory"),
         STR("Context tokens"),
@@ -4835,7 +4833,6 @@ static size_t statusline_build(void *ud) {
         STR("Current ready, thinking, or error state"),
         STR("Model used for the next request"),
         STR("Active reasoning effort when configured"),
-        STR("Build or Plan mode"),
         STR("Active provider name or endpoint host"),
         STR("Current project directory"),
         STR("Context the next request carries; ~ marks an estimate"),

@@ -12,9 +12,9 @@ def tool_names(request) -> list[str]:
 def to_chat(s):
     """Shift+Tab steps Build, Plan, then Chat."""
     s.key("shift-tab")
-    s.wait_for(lambda t: s.status_field(2) == "plan", "plan mode")
+    s.wait_for(lambda t: s.mode() == "plan", "plan mode")
     s.key("shift-tab")
-    s.wait_for(lambda t: s.status_field(2) == "chat", "chat mode")
+    s.wait_for(lambda t: s.mode() == "chat", "chat mode")
     return s
 
 
@@ -69,7 +69,7 @@ def test_shift_tab_reaches_chat_and_wraps_to_build(ctx):
     to_chat(s)
     s.wait_text("chat mode: the agent talks and searches the web")
     s.key("shift-tab")
-    s.wait_for(lambda t: s.status_field(2) == "build", "build mode")
+    s.wait_for(lambda t: s.mode() == "build", "build mode")
 
 
 def test_chat_offers_only_the_web_tools(ctx):
@@ -108,7 +108,7 @@ def test_chat_mode_is_remembered(ctx):
     s.submit("/exit")
     s.wait_exit()
     s = ctx.spawn()
-    assert s.status_field(2) == "chat", s.status_line()
+    assert s.mode() == "chat", s.text()
 
 
 # ---- temperature ------------------------------------------------------------
@@ -386,7 +386,7 @@ def test_a_regen_cut_off_by_a_crash_resumes_interrupted(ctx):
     s.key("enter")
     s.wait_text("< 2/2 interrupted >")
     s.wait_text("half a sto")
-    assert s.status_field(2) == "chat", s.status_line()
+    assert s.mode() == "chat", s.text()
     s.key("left")
     s.wait_text("< 1/2 >")
     s.wait_text("first story")
@@ -608,14 +608,14 @@ def test_settings_mode_row_steps_both_ways(ctx):
     """Space steps forward and Left steps back through the three modes."""
     s = ctx.spawn()
     s.settings_act("Mode")
-    s.wait_for(lambda t: s.status_field(2) == "plan", "plan mode")
+    s.wait_for(lambda t: s.mode() == "plan", "plan mode")
     s.key("space").sync()
-    s.wait_for(lambda t: s.status_field(2) == "chat", "chat mode")
+    s.wait_for(lambda t: s.mode() == "chat", "chat mode")
     assert s.settings_option("Mode") == "Chat", s.text()
     s.key("right").sync()
-    s.wait_for(lambda t: s.status_field(2) == "build", "build mode")
+    s.wait_for(lambda t: s.mode() == "build", "build mode")
     s.key("left").sync()
-    s.wait_for(lambda t: s.status_field(2) == "chat", "chat mode again")
+    s.wait_for(lambda t: s.mode() == "chat", "chat mode again")
 
 
 def test_temperature_is_not_sent_with_reasoning_on(ctx):
@@ -854,7 +854,7 @@ def test_a_project_starts_in_its_mode(ctx):
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text('mode = "build"\n')
     s = ctx.spawn()
-    assert s.status_field(2) == "chat", s.status_line()
+    assert s.mode() == "chat", s.text()
 
 
 def test_switching_in_a_project_with_a_mode_is_not_remembered(ctx):
@@ -862,9 +862,9 @@ def test_switching_in_a_project_with_a_mode_is_not_remembered(ctx):
     ctx.write_file(".arqan/config.toml", 'mode = "chat"\n')
     state = ctx.home / ".local" / "state" / "arqan" / "state.toml"
     s = ctx.spawn()
-    assert s.status_field(2) == "chat", s.status_line()
+    assert s.mode() == "chat", s.text()
     s.key("shift-tab")
-    s.wait_for(lambda t: s.status_field(2) == "build", "build mode")
+    s.wait_for(lambda t: s.mode() == "build", "build mode")
     s.submit("/exit")
     s.wait_exit()
     assert not state.exists() or "mode" not in state.read_text(), \

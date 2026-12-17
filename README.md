@@ -135,7 +135,8 @@ file picker.
   `.arqan/config.toml` (say `mode = "chat"`) works as a character: running
   arqan there starts in it, and `/resume` lists its chats.
 
-Shift+Tab or `/mode` steps through the three modes.
+Shift+Tab or `/mode` steps through the three modes. The marker at the start
+of the composer shows the mode: `›` for Build, `◇` for Plan and `○` for Chat.
 
 With `permissions = "ask"`, the default, arqan asks before it runs a shell
 command, writes or patches a file, calls an MCP tool, or reads outside the

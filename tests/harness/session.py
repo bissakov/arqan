@@ -439,8 +439,8 @@ class Session:
     def popup_selected(self) -> str:
         """The highlighted row of an open popup, picker or settings screen.
 
-        The composer carries the same marker, so this is the first such row:
-        every overlay is painted above it.
+        In Build mode the composer carries the same marker, so this is the
+        first such row: every overlay is painted above it.
         """
         marker = "\u203a "
         rows = [l.strip() for l in self.term.lines() if l.lstrip().startswith(marker)]
@@ -626,6 +626,27 @@ class Session:
 
     def composer_rows(self) -> list[str]:
         return [line for line in self.term.lines() if line.lstrip().startswith("\u203a ")]
+
+    MODE_MARKERS = {"\u203a": "build", "\u25c7": "plan", "\u25cb": "chat"}
+
+    def composer_marker(self) -> tuple[str, int | None]:
+        """The composer's marker and its colour, as painted.
+
+        Overlays are painted above the composer, so the lowest row that
+        starts with a marker is the composer's first row.
+        """
+        g = self.gutter()
+        for r in range(self.term.rows - 2, -1, -1):
+            text = self.term.row_text(r)
+            if len(text) < g + 2 or text[g + 1] != " ":
+                continue
+            if text[g] == "!" or text[g] in self.MODE_MARKERS:
+                return text[g], self.term.attr_at(r, g).fg
+        return "", None
+
+    def mode(self) -> str:
+        """The mode the composer marker shows; "" while a '!' draft hides it."""
+        return self.MODE_MARKERS.get(self.composer_marker()[0], "")
 
     def snapshot(self, label: str = "") -> str:
         return self.term.snapshot(label)

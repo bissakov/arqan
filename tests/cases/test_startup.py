@@ -24,7 +24,7 @@ def test_status_line_fields(ctx):
     assert "~/work" in status, status
     # No request has been measured, but the prompt and the schemas one would
     # carry are already known, so the field estimates rather than shrugs.
-    assert s.status_field(5).startswith("~"), status
+    assert s.status_field(4).startswith("~"), status
     assert str(ctx.mock.port) not in status, "port must not leak into the UI"
 
 

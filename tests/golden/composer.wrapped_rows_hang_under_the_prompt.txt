@@ -18,5 +18,5 @@
 |    second line
 |
 |
-|  ● ready · mock-model · build · local
+|  ● ready · mock-model · local · work
 --- cursor row=17 col=16 visible=yes ---

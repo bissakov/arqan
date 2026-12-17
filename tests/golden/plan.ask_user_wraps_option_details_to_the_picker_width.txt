@@ -15,8 +15,8 @@
 |                      simple portable backups
 |    + something else  Answer in your own words
 |
-|  › Message arqan...
+|  ◇ Message arqan...
 |
 |
-|  ● pick an answer · mock-model · plan · local
+|  ● pick an answer · mock-model · local · work
 --- cursor row=17 col=5 visible=yes ---

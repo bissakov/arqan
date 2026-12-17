@@ -34,7 +34,7 @@ def test_a_hand_written_provider_section_configures_the_run(ctx):
     ctx.scenario("text=hi")
     s = ctx.spawn(ARQAN_BASE_URL=None, ARQAN_API_KEY=None, ARQAN_MODEL=None)
     assert s.status_field(1) == "alpha", s.status_line()
-    assert s.status_field(3) == "work", s.status_line()
+    assert s.status_field(2) == "work", s.status_line()
     s.submit("hello")
     s.wait_turn_done()
     assert ctx.mock.requests[-1]["model"] == "alpha"

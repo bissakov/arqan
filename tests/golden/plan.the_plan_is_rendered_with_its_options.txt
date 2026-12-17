@@ -19,8 +19,8 @@
 |    Yes, but from a new session  Start over with the plan as the only context
 |    No                           Keep planning; say what to change
 |
-|  › Message arqan...
+|  ◇ Message arqan...
 |
 |
-|  ● continue? · mock-model · plan · local · ~/work · 2k · free
+|  ● continue? · mock-model · local · ~/work · 2k · free
 --- cursor row=21 col=5 visible=yes ---

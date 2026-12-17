@@ -62,6 +62,7 @@ def test_help_starts_with_a_user_message_and_waits(ctx):
     assert help_text.startswith("# arqan help context\n"), help_text
     for expected in (
         "## Effective configuration",
+        "- mode: build (composer marker: \u203a build, \u25c7 plan, \u25cb chat)",
         "verbose tool output: on",
         "raw Markdown: on",
         "ignored files in picker: on",
@@ -78,5 +79,6 @@ def test_help_starts_with_a_user_message_and_waits(ctx):
         "## Resolved paths",
     ):
         assert expected in help_text, (expected, help_text)
+    assert "- mode: on" not in help_text, "the mode is not a status field"
     assert "test-key" not in help_text, help_text
     assert messages[2]["content"] == "How do I configure a provider?"

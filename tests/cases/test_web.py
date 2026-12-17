@@ -75,7 +75,7 @@ def test_web_tool_schemas_are_offered_to_anthropic_in_plan_mode(ctx):
     ctx.scenario("text=ok")
     s = ctx.spawn(ARQAN_API="anthropic")
     s.key("shift-tab")
-    s.wait_for(lambda t: s.status_field(2) == "plan", "plan mode")
+    s.wait_for(lambda t: s.mode() == "plan", "plan mode")
     s.submit("inspect the web")
     s.wait_turn_done()
     tools = {t["name"]: t for t in ctx.mock.requests[-1]["tools"]}

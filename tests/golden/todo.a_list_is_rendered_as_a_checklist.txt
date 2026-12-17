@@ -22,5 +22,5 @@
 |  › Message arqan...
 |
 |
-|  ● ready · mock-model · build · local · todo 1/3 · ~/work · ~148 · free
+|  ● ready · mock-model · local · todo 1/3 · ~/work · ~148 · free
 --- cursor row=21 col=5 visible=yes ---
