@@ -126,7 +126,7 @@ def test_creating_the_first_provider_ends_on_the_model_picker(ctx):
     s.key("enter")
     s.wait_text("model: alpha @ work")
     assert s.status_field(1) == "alpha", s.status_line()
-    assert s.status_field(3) == "work", s.status_line()
+    assert s.status_field(2) == "work", s.status_line()
 
     assert store(ctx) == [
         {"name": "work", "base_url": ctx.mock.base_url, "api": "openai"}
@@ -150,7 +150,7 @@ def test_adding_a_provider_leaves_the_session_where_it_is(ctx):
     s.wait_text("provider: home (2 models)")
     assert "pick a model" not in s.status_line(), s.status_line()
     assert s.status_field(1) == "alpha", s.status_line()
-    assert s.status_field(3) == "work", s.status_line()
+    assert s.status_field(2) == "work", s.status_line()
     assert active(ctx) == "work", ctx.state()
 
     s.submit("hello")
@@ -448,7 +448,7 @@ def test_a_stored_provider_configures_the_next_run(ctx):
     ctx.scenario("text=hi")
     s = first_run(ctx)
     assert s.status_field(1) == "beta", s.status_line()
-    assert s.status_field(3) == "work", s.status_line()
+    assert s.status_field(2) == "work", s.status_line()
     s.submit("hello")
     s.wait_turn_done()
     assert ctx.mock.requests[-1]["model"] == "beta"
@@ -479,7 +479,7 @@ def test_choosing_a_model_elsewhere_moves_the_whole_connection(ctx):
     s.key("enter")
     s.wait_text("model: beta @ home")
     assert s.status_field(1) == "beta", s.status_line()
-    assert s.status_field(3) == "home", s.status_line()
+    assert s.status_field(2) == "home", s.status_line()
     s.submit("hello")
     s.wait_turn_done()
     assert ctx.mock.auth[-1] == "Bearer sk-home", ctx.mock.auth[-1]
@@ -507,7 +507,7 @@ def test_the_chosen_connection_survives_clearing_the_conversation(ctx):
     assert ctx.mock.requests[-1]["model"] == "beta", ctx.mock.requests[-1]
     assert ctx.mock.auth[-1] == "Bearer sk-home", ctx.mock.auth[-1]
     assert s.status_field(1) == "beta", s.status_line()
-    assert s.status_field(3) == "home", s.status_line()
+    assert s.status_field(2) == "home", s.status_line()
 
 
 def test_the_model_picker_writes_the_pair_and_not_the_config(ctx):

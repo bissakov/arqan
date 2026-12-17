@@ -404,7 +404,7 @@ def test_the_errand_follows_the_small_models_provider(ctx):
         (turn["model"], naming["model"])
     assert ctx.mock.auth[0] == "Bearer sk-mock", ctx.mock.auth
     assert ctx.mock.auth[-1] == "Bearer sk-spare", ctx.mock.auth
-    assert s.status_field(3) == "mock", "the session stays on its provider"
+    assert s.status_field(2) == "mock", "the session stays on its provider"
 
 
 def test_moving_the_conversation_keeps_the_chosen_small_model(ctx):

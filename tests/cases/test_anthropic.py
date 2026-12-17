@@ -277,8 +277,8 @@ def test_usage_from_message_start_and_message_delta(ctx):
     s = anth(ctx)
     s.submit("hello")
     s.wait_turn_done()
-    s.wait_for(lambda t: s.status_field(5) not in ("-", ""), "the context")
-    counted = s.status_field(5)
+    s.wait_for(lambda t: s.status_field(4) not in ("-", ""), "the context")
+    counted = s.status_field(4)
     assert counted.lstrip("~") == "1k", s.status_line()
 
 

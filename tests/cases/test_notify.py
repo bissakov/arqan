@@ -269,7 +269,7 @@ def test_a_plan_notification_names_the_plan(ctx):
     ctx.scenario(f"tool=submit_plan:{json.dumps({'plan': plan})}")
     s = ctx.spawn()
     s.key("shift-tab")
-    s.wait_for(lambda _: s.status_field(2) == "plan", "plan mode")
+    s.wait_for(lambda _: s.mode() == "plan", "plan mode")
     s.submit("plan the change")
     s.wait_status("continue?")
     wait_notification(

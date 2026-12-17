@@ -32,14 +32,14 @@
 #define TUI_PATH_SLOT       512
 #define TUI_PATH_DEPTH      12
 
-_Static_assert(TUI_STATUS_N + 1 == AGENT_STATUS_FIELDS,
+_Static_assert(TUI_STATUS_N + 2 == AGENT_STATUS_FIELDS,
                "status preference mask must cover every field");
 
 /* INVARIANT: the status_fields setting keeps TuiStatusItem i at bit
- * k_status_bit[i]. Bit 3 held the retired thinking budget field; never reuse
- * it, or saved settings show the wrong fields. */
-static const u8 k_status_bit[TUI_STATUS_N] = {0, 1, 2, 4,  5, 6,
-                                              7, 8, 9, 10, 11};
+ * k_status_bit[i]. Bit 3 held the retired thinking budget field and bit 4 the
+ * retired mode field; never reuse them, or saved settings show the wrong
+ * fields. */
+static const u8 k_status_bit[TUI_STATUS_N] = {0, 1, 2, 5, 6, 7, 8, 9, 10, 11};
 #define TUI_PATH_SCAN     20000
 #define TUI_PICK_QUERY    64
 #define TUI_FIND_QUERY    128
@@ -1826,6 +1826,20 @@ static b8 is_marker(Str prefix) {
     return prefix.n != 0 && prefix.p[0] != ' ';
 }
 
+typedef struct {
+    Str text;
+    ThemeSlot slot;
+} ModeMark;
+
+static ModeMark mode_mark(void) {
+    switch (g_tui.mode) {
+        case MODE_PLAN: return (ModeMark){STR("◇ "), THEME_WARNING};
+        case MODE_CHAT: return (ModeMark){STR("○ "), THEME_THINKING};
+        case MODE_BUILD: break;
+    }
+    return (ModeMark){STR("› "), THEME_ACCENT};
+}
+
 
 static void update_text_row(size_t screen_row, Str prefix, Str text,
                             size_t screen_col, size_t screen_cols, u8 kind,
@@ -1878,7 +1892,7 @@ static void update_text_row(size_t screen_row, Str prefix, Str text,
     }
 
     if (kind == ROW_COMPOSER && is_marker(prefix)) {
-        ThemeSlot mark = prefix.p[0] == '!' ? THEME_ERROR : THEME_ACCENT;
+        ThemeSlot mark = prefix.p[0] == '!' ? THEME_ERROR : mode_mark().slot;
         style(theme_sgr(THEME_PANEL_BG));
         style(theme_sgr(g_tui.busy ? THEME_MUTED : mark));
         put_text(prefix.p, prefix.n);
@@ -2022,7 +2036,7 @@ static void update_text_rows(Str s, size_t base_off, size_t cols,
         if (row >= first_row && row < first_row + visible_rows) {
             Str prefix = (Str){0};
             if (row == 0 && prompt_cells)
-                prefix = composer_shell() ? STR("! ") : STR("› ");
+                prefix = composer_shell() ? STR("! ") : mode_mark().text;
             else if (prompt_cells)
                 prefix = prompt_indent(prompt_cells);
             else if (nested)
@@ -3515,7 +3529,6 @@ static void repaint(void) {
     status_hash = hash_add(status_hash, g_tui.reasoning_effort.p,
                            g_tui.reasoning_effort.n);
     status_hash = hash_add(status_hash, &copied, sizeof copied);
-    status_hash = hash_add(status_hash, &g_tui.mode, sizeof g_tui.mode);
     status_hash =
         hash_add(status_hash, &g_tui.permissions, sizeof g_tui.permissions);
     status_hash = hash_add(status_hash, &status_sel_c0, sizeof status_sel_c0);
@@ -3585,13 +3598,6 @@ static void repaint(void) {
                 put_status_field(STR("off"), theme_sgr(THEME_TEXT), body_cols,
                                  &used, &have_field);
         }
-        if (g_tui.status_visible[TUI_STATUS_MODE])
-            put_status_field(
-                g_tui.mode == MODE_PLAN   ? STR("plan")
-                : g_tui.mode == MODE_CHAT ? STR("chat")
-                                          : STR("build"),
-                theme_sgr(g_tui.mode == MODE_PLAN ? THEME_WARNING : THEME_TEXT),
-                body_cols, &used, &have_field);
         if (g_tui.status_visible[TUI_STATUS_PROVIDER])
             put_status_field(g_tui.provider, theme_sgr(THEME_TEXT), body_cols,
                              &used, &have_field);

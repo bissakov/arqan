@@ -14,12 +14,12 @@ def tool_names(request) -> list[str]:
 
 
 def wait_mode(s, mode: str):
-    """The status line names the mode after the model."""
-    return s.wait_for(lambda t: s.status_field(2) == mode, f"{mode} mode")
+    """The composer marker shows the mode."""
+    return s.wait_for(lambda t: s.mode() == mode, f"{mode} mode")
 
 
 def to_plan(s):
-    """Switch the composer into Plan mode and wait for the status line."""
+    """Switch the composer into Plan mode and wait for its marker."""
     s.key("shift-tab")
     wait_mode(s, "plan")
     return s
@@ -32,7 +32,7 @@ def submit_plan(ctx, plan: str = PLAN) -> str:
 def test_shift_tab_switches_mode(ctx):
     """Shift+Tab steps Build, Plan, Chat and names each in the notice."""
     s = ctx.spawn()
-    assert s.status_field(2) == "build", s.status_line()
+    assert s.mode() == "build", s.text()
     to_plan(s)
     s.wait_text("plan mode: read-only")
     s.key("shift-tab")
@@ -41,6 +41,61 @@ def test_shift_tab_switches_mode(ctx):
     s.key("shift-tab")
     wait_mode(s, "build")
     s.wait_text("build mode: the agent edits")
+
+
+def test_the_composer_marker_shows_the_mode(ctx):
+    """Each mode has its own marker and colour, and the status line does not
+    say the mode a second time."""
+    s = ctx.spawn()
+    assert s.composer_marker() == ("\u203a", 81), s.text()    # accent
+    assert "build" not in s.status_line(), s.status_line()
+    s.key("shift-tab")
+    s.wait_for(lambda t: s.composer_marker() == ("\u25c7", 221),
+               "the plan marker in the warning colour")
+    assert "plan" not in s.status_line(), s.status_line()
+    s.key("shift-tab")
+    s.wait_for(lambda t: s.composer_marker() == ("\u25cb", 177),
+               "the chat marker in the thinking colour")
+    assert "chat" not in s.status_line(), s.status_line()
+    s.key("shift-tab")
+    s.wait_for(lambda t: s.composer_marker() == ("\u203a", 81),
+               "the build marker")
+
+
+def test_the_mode_marker_is_readable_without_colour(ctx):
+    """NO_COLOR leaves the symbol, so the mode is still on the screen."""
+    s = ctx.spawn(NO_COLOR="1")
+    assert s.composer_marker() == ("\u203a", None), s.text()
+    s.key("shift-tab")
+    s.wait_for(lambda t: s.composer_marker() == ("\u25c7", None),
+               "the plan marker")
+    s.key("shift-tab")
+    s.wait_for(lambda t: s.composer_marker() == ("\u25cb", None),
+               "the chat marker")
+
+
+def test_the_mode_marker_keeps_its_symbol_while_a_turn_runs(ctx):
+    """A running turn mutes the marker's colour, not its shape."""
+    ctx.scenario("words=30,chunk=1,delay=0.05,first_delay=0.15")
+    s = ctx.spawn()
+    to_plan(s)
+    s.submit("think about it")
+    s.wait_activity("thinking")
+    s.wait_for(lambda t: s.composer_marker() == ("\u25c7", 245),
+               "the plan marker in the muted colour")
+    s.wait_turn_done()
+    s.wait_for(lambda t: s.composer_marker() == ("\u25c7", 221),
+               "the plan marker in its colour again")
+
+
+def test_a_shell_draft_replaces_the_mode_marker(ctx):
+    """'!' takes the marker in any mode and gives it back."""
+    s = ctx.spawn()
+    to_plan(s)
+    s.type("!").sync()
+    assert s.composer_marker() == ("!", 203), s.text()
+    s.key("backspace").sync()
+    assert s.composer_marker() == ("\u25c7", 221), s.text()
 
 
 def test_shift_tab_keeps_the_draft(ctx):
@@ -339,7 +394,7 @@ def test_yes_switches_to_build_and_continues(ctx):
     s.wait_text("starting now")
     s.wait_turn_done()
 
-    assert s.status_field(2) == "build", s.status_line()
+    assert s.mode() == "build", s.text()
     messages = ctx.mock.requests[-1]["messages"]
     assert messages[-1]["role"] == "tool", messages
     assert "approved the plan" in messages[-1]["content"], messages[-1]
@@ -360,7 +415,7 @@ def test_no_ends_the_turn_and_stays_in_plan_mode(ctx):
     s.key("enter")
     s.wait_turn_done()
 
-    assert s.status_field(2) == "plan", s.status_line()
+    assert s.mode() == "plan", s.text()
     assert "rejected the plan" in s.text(), s.text()
     # the rejection reached the model and nothing else was asked of it
     assert len(ctx.mock.requests) == 1, ctx.mock.requests
@@ -378,7 +433,7 @@ def test_escape_out_of_the_question_is_a_no(ctx):
     s.key("esc")
     s.wait_turn_done()
 
-    assert s.status_field(2) == "plan", s.status_line()
+    assert s.mode() == "plan", s.text()
     assert "rejected the plan" in s.text(), s.text()
 
 
@@ -395,7 +450,7 @@ def test_a_new_session_starts_from_the_plan_alone(ctx):
     s.wait_text("working from the plan")
     s.wait_turn_done()
 
-    assert s.status_field(2) == "build", s.status_line()
+    assert s.mode() == "build", s.text()
     text = s.text()
     assert "plan the change" not in text, "the old conversation is gone"
     assert "Read the file" in text, text

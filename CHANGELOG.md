@@ -60,6 +60,10 @@
   cut in a narrow pane.
 - While the model waits on one job, the spinner shows `job N` and how long
   that job has run, not how long the wait has taken.
+- The composer marker shows the mode: `›` for Build, a diamond `◇` for Plan
+  and a circle `○` for Chat, each in its own colour. The status line no
+  longer has a mode field, `/statusline` no longer lists it, and a saved
+  `status_fields` still shows the same fields.
 
 ### Removed
 

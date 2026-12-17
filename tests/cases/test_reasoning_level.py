@@ -86,7 +86,7 @@ def test_thinking_budgets_are_not_reasoning_levels(ctx):
     """An old budget list in a profile gives the key nothing to step."""
     s = model_with(ctx,
                    "thinking_budgets = 1024,4096\nthinking_budget = 1024\n")
-    s.wait_for(lambda t: "mock-model \u00b7 build" in s.status_line(),
+    s.wait_for(lambda t: "mock-model \u00b7 work" in s.status_line(),
                "the status line without a budget")
     s.key("alt-t")
     s.wait_text("no reasoning levels")
@@ -97,7 +97,7 @@ def test_an_old_active_budget_leaves_the_efforts_in_charge(ctx):
     shows off until one is chosen."""
     s = model_with(ctx, "reasoning_efforts = low,high\n"
                         "thinking_budgets = 1024,4096\nthinking_budget = 1024\n")
-    s.wait_for(lambda t: "mock-model \u00b7 off \u00b7 build" in s.status_line(),
+    s.wait_for(lambda t: "mock-model \u00b7 off \u00b7 work" in s.status_line(),
                "off on the status line")
     s.key("alt-t")
     s.wait_text("reasoning effort: low")
@@ -107,25 +107,25 @@ def test_a_custom_template_is_not_reported_as_off(ctx):
     """With a request template, an empty level is not a reasoning state."""
     s = model_with(ctx, "reasoning_efforts = low,high\n"
                         "reasoning_template = {\"temperature\":1}\n")
-    s.wait_for(lambda t: "mock-model \u00b7 build" in s.status_line(),
+    s.wait_for(lambda t: "mock-model \u00b7 work" in s.status_line(),
                "the status line without off")
 
 
 def test_the_status_line_says_off_rather_than_dropping_the_field(ctx):
-    """With the level off, the mode must not slide into the reasoning slot
-    and read as one more level."""
+    """With the level off, the provider must not slide into the reasoning
+    slot and read as one more level."""
     s = model_with(ctx, EFFORTS)
-    s.wait_for(lambda t: "mock-model \u00b7 high \u00b7 build" in s.status_line(),
+    s.wait_for(lambda t: "mock-model \u00b7 high \u00b7 work" in s.status_line(),
                "the high effort on the status line")
     s.key("alt-t")
-    s.wait_for(lambda t: "mock-model \u00b7 off \u00b7 build" in s.status_line(),
+    s.wait_for(lambda t: "mock-model \u00b7 off \u00b7 work" in s.status_line(),
                "off on the status line")
 
 
 def test_a_model_without_levels_shows_no_reasoning_field(ctx):
     """No levels to step: the status line is as it was, with no off."""
     s = ctx.spawn()
-    s.wait_for(lambda t: "mock-model \u00b7 build" in s.status_line(),
+    s.wait_for(lambda t: "mock-model \u00b7 local" in s.status_line(),
                "the plain status line")
 
 

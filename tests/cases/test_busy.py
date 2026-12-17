@@ -317,7 +317,7 @@ def test_a_question_from_the_turn_takes_the_screen_back(ctx):
                  + json.dumps({"plan": PLAN}))
     s = ctx.spawn()
     s.key("shift-tab")
-    s.wait_for(lambda t: s.status_field(2) == "plan", "plan mode")
+    s.wait_for(lambda t: s.mode() == "plan", "plan mode")
     s.submit("plan the change")
     s.wait_activity("thinking")
     s.submit("/settings")

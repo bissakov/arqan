@@ -14,8 +14,8 @@ def long_cwd(ctx):
 def cwd_field(s):
     line = s.status_line()
     fields = [s.status_field(i) for i in range(8)]
-    assert fields[:4] == ["ready", "mock-model", "build", "local"], line
-    return fields[4]
+    assert fields[:3] == ["ready", "mock-model", "local"], line
+    return fields[3]
 
 
 def test_status_text_tracks_the_turn(ctx):
@@ -179,17 +179,17 @@ def test_context_counter_reports_the_context_not_the_bill(ctx):
     estimate on top of it, not part of the measurement."""
     ctx.scenario("text=ok,usage=900/100")
     s = ctx.spawn()
-    before = s.status_field(5)
+    before = s.status_field(4)
     assert before.startswith("~"), s.status_line()
     s.submit("count")
     s.wait_turn_done()
-    field = s.status_field(5)
+    field = s.status_field(4)
     assert field.startswith("~"), f"the reply is not measured: {field}"
     assert 900 <= int(field.lstrip("~")) < 1000, s.status_line()
 
 
 def test_status_names_active_reasoning_controls(ctx):
-    """Configured reasoning sits between the model and the agent mode."""
+    """Configured reasoning sits between the model and the provider."""
     config = ctx.write_config(
         f"[providers.local-chatgpt]\n"
         f"base_url = {ctx.mock.base_url}\n"
@@ -205,8 +205,8 @@ def test_status_names_active_reasoning_controls(ctx):
     s = ctx.spawn(cols=160, ARQAN_BASE_URL=None, ARQAN_API_KEY=None,
                   ARQAN_MODEL=None)
     fields = [s.status_field(i) for i in range(8)]
-    assert fields[:5] == [
-        "ready", "gpt-5.6-terra", "xhigh", "build", "local-chatgpt",
+    assert fields[:4] == [
+        "ready", "gpt-5.6-terra", "xhigh", "local-chatgpt",
     ], s.status_line()
 
 
@@ -247,7 +247,7 @@ def test_a_short_working_directory_is_not_shortened_in_a_narrow_pane(ctx):
 
 def test_the_last_directory_outranks_the_fields_after_it(ctx):
     """When the last directory leaves no room, the fields after it are cut."""
-    s = ctx.spawn(cols=60, cwd=long_cwd(ctx))
+    s = ctx.spawn(cols=52, cwd=long_cwd(ctx))
     line = s.status_line()
     assert line.endswith(" · gamma-final-name"), line
     assert "free" not in line, line

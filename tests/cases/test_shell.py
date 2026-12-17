@@ -7,13 +7,6 @@ from pathlib import Path
 from tests.context import wait_until
 
 
-def composer_marker(s):
-    """The composer's prompt marker and its colour, as painted."""
-    row = s.term.rows - 4
-    col = s.gutter()
-    return s.term.row_text(row)[col], s.term.attr_at(row, col).fg
-
-
 def wait_for_file(path: Path):
     """Block until the running command has created `path`.
 
@@ -30,10 +23,10 @@ def wait_for_file(path: Path):
 def test_marker_switches_to_shell(ctx):
     """A leading '!' turns the blue prompt into a red one, and back."""
     s = ctx.spawn()
-    assert composer_marker(s) == ("\u203a", 81)      # S_CYAN
+    assert s.composer_marker() == ("\u203a", 81)     # S_CYAN
 
     s.type("!").sync()
-    assert composer_marker(s) == ("!", 203)          # S_RED
+    assert s.composer_marker() == ("!", 203)         # S_RED
     assert "Run a shell command..." in s.composer_lines()[0]
 
     s.type("echo hi").sync()
@@ -42,7 +35,7 @@ def test_marker_switches_to_shell(ctx):
     ctx.check_screen(s)
 
     s.key("home", "delete").sync()
-    assert composer_marker(s) == ("\u203a", 81)
+    assert s.composer_marker() == ("\u203a", 81)
     assert s.composer_text() == "echo hi", s.composer_lines()
 
 

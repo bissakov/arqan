@@ -7,7 +7,6 @@ ITEMS = (
     "State",
     "Model",
     "Reasoning effort",
-    "Mode",
     "Provider",
     "Working directory",
     "Context tokens",
@@ -20,8 +19,9 @@ ITEMS = (
 # A long working directory would push the cache field off the row.
 CACHE_FIELDS = str(1 | 2 | 2048)
 
-# Bit 3 of status_fields belonged to the thinking budget field, since removed.
-STATUS_BITS = (0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11)
+# Bit 3 of status_fields belonged to the thinking budget field and bit 4 to
+# the mode field, both since removed.
+STATUS_BITS = (0, 1, 2, 5, 6, 7, 8, 9, 10, 11)
 PERMISSIONS_BIT = 1 << STATUS_BITS[ITEMS.index("Permissions")]
 
 
@@ -89,8 +89,9 @@ def test_statusline_visibility_survives_a_restart(ctx):
 
 
 def test_an_old_status_mask_hides_the_same_fields(ctx):
-    """A mask saved while bit 3 was the thinking budget field still hides the
-    same fields, and a toggle writes the same layout."""
+    """A mask saved while bit 3 was the thinking budget field and bit 4 the
+    mode field still hides the same fields, and a toggle writes the same
+    layout."""
     state = ctx.state_file()
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text(f"status_fields = {4095 & ~PERMISSIONS_BIT}\n")
