@@ -78,6 +78,19 @@ i32 http_get(const char *base_url, const char *path, const char *api_key,
     return -1;
 }
 
+size_t tools_schema_bytes(const ToolRegistry *r, ToolAudience audience) {
+    (void)r;
+    (void)audience;
+    return 0;
+}
+
+void tui_set_context(size_t tokens, b8 known, b8 exact, size_t window) {
+    (void)tokens;
+    (void)known;
+    (void)exact;
+    (void)window;
+}
+
 #include "core.c"
 #include "width.c"
 #include "json.c"
@@ -89,6 +102,7 @@ i32 http_get(const char *base_url, const char *path, const char *api_key,
 #include "theme.c"
 #include "progress.c"
 #include "provider.c"
+#include "context.c"
 #include "versions.c"
 #include "thumb.c"
 #include "passage.c"
@@ -1393,6 +1407,175 @@ static void conv_result_slot_pairs_like_call_slot(void) {
     CHECK(conv_result_slot(&c, 13) == CONV_NONE);
 }
 
+/* ---- the elision point ------------------------------------------------- */
+
+#define ELIDE_RESULT_BYTES 8000u
+
+static void elide_add_rounds(Conv *c, Arena *a, size_t rounds) {
+    char *text = arena_new(a, char, ELIDE_RESULT_BYTES);
+    CHECK(text != NULL);
+    if (!text) return;
+    memset(text, 'x', ELIDE_RESULT_BYTES);
+    for (size_t i = 0; i < rounds; i++) {
+        conv_add_assistant_calls(c, (Str){0});
+        conv_add_call(c, a, STR("id"), STR("bash"), STR("{}"));
+        CHECK(conv_add_tool(c, STR("id"), (Str){text, ELIDE_RESULT_BYTES})
+              != CONV_NONE);
+    }
+}
+
+static void elide_begin(Conv *c, CtxGauge *g, Arena *a, size_t window) {
+    CHECK(conv_init(c, a, 256));
+    CHECK(conv_add(c, M_SYSTEM, STR("sys")) == 0);
+    CHECK(conv_add(c, M_USER, STR("go")) == 1);
+    ctx_init(g);
+    ctx_set_window(g, window);
+}
+
+static void elide_due_waits_for_the_point(void) {
+    WITH_ARENA(a, 1 << 20);
+    Conv c;
+    CtxGauge g;
+    size_t gain = 1;
+    elide_begin(&c, &g, &a, 100000);
+    elide_add_rounds(&c, &a, 9);
+    CHECK(!ctx_elide_due(&g, &c, 20, &gain));
+    CHECK(gain == 0);
+    elide_add_rounds(&c, &a, 1);
+    CHECK(ctx_elide_due(&g, &c, 20, &gain));
+    CHECK(gain >= 20000 * AGENT_ELIDE_MIN_GAIN_PCT / 100);
+    CHECK(!ctx_elide_due(&g, &c, 75, &gain));
+    CHECK(!ctx_elide_due(&g, &c, 0, &gain));
+    CHECK(!ctx_elide_due(NULL, &c, 20, &gain));
+    ctx_set_window(&g, 0);
+    CHECK(!ctx_elide_due(&g, &c, 20, &gain));
+}
+
+static void elide_due_scales_its_floor_with_the_point(void) {
+    WITH_ARENA(a, 1 << 20);
+    Conv c;
+    CtxGauge g;
+    size_t gain = 0;
+    elide_begin(&c, &g, &a, 100000);
+    elide_add_rounds(&c, &a, 12);
+    CHECK(ctx_elide_due(&g, &c, 20, &gain));
+    CHECK(conv_elide_advance(&c));
+    CHECK(!ctx_elide_due(&g, &c, 20, &gain));
+    CHECK(gain == 0);
+    size_t moves = 0;
+    for (size_t round = 0; round < 40; round++) {
+        elide_add_rounds(&c, &a, 1);
+        if (!ctx_elide_due(&g, &c, 20, &gain)) continue;
+        CHECK(conv_elide_advance(&c));
+        moves++;
+    }
+    CHECK(moves >= 2 && moves <= 10);
+}
+
+static void elide_due_leaves_the_reserve_in_a_small_window(void) {
+    WITH_ARENA(a, 1 << 20);
+    Conv c;
+    CtxGauge g;
+    size_t gain = 0;
+    elide_begin(&c, &g, &a, 32000);
+    elide_add_rounds(&c, &a, 8);
+    CHECK(ctx_elide_due(&g, &c, 75, &gain));
+}
+
+static void check_cache_points(const Conv *c, size_t want) {
+    size_t at[ANTH_CACHE_POINTS] = {0};
+    size_t n = anth_cache_points(c, at);
+    CHECK(n == want);
+    for (size_t i = 0; i < n; i++) {
+        CHECK(at[i] < c->n);
+        CHECK(!i || at[i - 1] < at[i]);
+    }
+}
+
+static void cache_points_follow_both_boundaries(void) {
+    WITH_ARENA(a, 1 << 20);
+    Conv c, head;
+    CtxGauge g;
+    elide_begin(&c, &g, &a, 100000);
+    elide_add_rounds(&c, &a, 12);
+    check_cache_points(&c, 1);
+    CHECK(conv_elide_advance(&c));
+    check_cache_points(&c, 2);
+    elide_add_rounds(&c, &a, 12);
+    size_t first = c.elide_start;
+    CHECK(conv_elide_advance(&c));
+    CHECK(c.elide_prev == first && c.elide_start > first);
+    check_cache_points(&c, 3);
+
+    CHECK(conv_clone_head(&head, &c, c.n, &a, 4));
+    CHECK(head.elide_prev == c.elide_prev);
+    check_cache_points(&head, 3);
+    CHECK(conv_clone_head(&head, &c, 8, &a, 4));
+    CHECK(head.elide_prev <= head.n);
+
+    conv_truncate(&c, 8);
+    CHECK(c.elide_prev <= c.n);
+    check_cache_points(&c, 1);
+    CHECK(conv_compact_head(&c, 5, STR("checkpoint")));
+    CHECK(c.elide_prev == 0);
+    check_cache_points(&c, 2);
+}
+
+static u8 wire_form(const Conv *c, size_t i) {
+    size_t at = c->elide_start;
+    return (u8)((conv_slot_dropped(c, i, at) ? 1 : 0)
+                | (conv_result_elided(c, i, at) ? 2 : 0)
+                | (conv_args_elided(c, i, at) ? 4 : 0));
+}
+
+static void elided_slots_never_change_form(void) {
+    static const char *const tools[] = {"bash", "read", "patch", "todo"};
+    WITH_ARENA(a, 1 << 20);
+    char *text = arena_new(&a, char, 2 * AGENT_ELIDE_BYTES);
+    CHECK(text != NULL);
+    if (!text) return;
+    memset(text, 'x', 2 * AGENT_ELIDE_BYTES);
+    size_t mark = a.off;
+    u32 seed = 1, cut = 0, kept = 0;
+    for (size_t run = 0; run < 200; run++) {
+        a.off = mark;
+        Conv c;
+        CtxGauge g;
+        u8 form[256] = {0};
+        size_t settled = 0;
+        elide_begin(&c, &g, &a, 100000);
+        while (c.n + 3 <= c.cap) {
+            seed = seed * 1103515245u + 12345u;
+            u32 roll = seed >> 16;
+            Str args = {text, roll & 1 ? 2 * AGENT_ELIDE_BYTES : 8};
+            if (roll % 7 == 0) {
+                conv_add(&c, M_USER, STR("next"));
+            } else {
+                conv_add_assistant_calls(&c, (Str){0});
+                conv_add_call(&c, &a, STR("id"), str_c(tools[(roll >> 4) % 4]),
+                              args);
+                conv_add_tool(&c, STR("id"),
+                              (roll >> 8) % 9 ? STR("ok") : STR("ERROR: no"));
+            }
+            if ((roll >> 10) % 3 == 0) conv_elide_advance(&c);
+            for (size_t i = 0; i < settled; i++)
+                CHECK(form[i] == wire_form(&c, i));
+            for (; settled < c.elide_start; settled++) {
+                form[settled] = wire_form(&c, settled);
+                if (!conv_is_call(&c, settled)
+                    || !str_eq(c.tool_name[settled], STR("todo"))
+                    || c.text[settled].n <= AGENT_ELIDE_BYTES)
+                    continue;
+                if (form[settled] & 4)
+                    cut++;
+                else
+                    kept++;
+            }
+        }
+    }
+    CHECK(cut > 20 && kept > 20);
+}
+
 /* ---- thumbnails -------------------------------------------------------- */
 
 typedef void (*PixelFn)(u32 x, u32 y, u8 out[4]);
@@ -2646,6 +2829,11 @@ int main(void) {
     RUN(conv_media_fit_waits_for_a_cold_cache);
     RUN(conv_media_fit_skips_elided_images);
     RUN(conv_result_slot_pairs_like_call_slot);
+    RUN(elide_due_waits_for_the_point);
+    RUN(elide_due_scales_its_floor_with_the_point);
+    RUN(elide_due_leaves_the_reserve_in_a_small_window);
+    RUN(cache_points_follow_both_boundaries);
+    RUN(elided_slots_never_change_form);
 
     RUN(config_files_keep_the_user_file_past_many_system_dirs);
 

@@ -82,6 +82,15 @@ static void model_profile_take(ModelProfile *p, const Settings *s, Str sec,
             i64 n = str_int(v, &ok);
             if (ok && n > 0 && (u64)n <= (u64)AGENT_MAX_CONTEXT_WINDOW)
                 p->context_window = (size_t)n;
+        } else if (str_eq(key, STR("elide_at"))) {
+            if (!conf_value_ok(CONF_ELIDE_AT, v)) {
+                agent_log(AGENT_LOG_WARN,
+                          "ignoring elide_at in [%.*s]: %.*s is not a "
+                          "value it takes",
+                          (i32)sec.n, sec.p, (i32)v.n, v.p);
+                continue;
+            }
+            p->elide_at = (u32)str_int(v, NULL);
         }
     }
 }
@@ -112,7 +121,10 @@ b8 model_profile_save(Str provider, Str model, const ModelProfile *p,
     if (!p || !model_list_ok(p->reasoning_efforts)
         || !model_selected_ok(p->reasoning_efforts, p->reasoning_effort)
         || p->reasoning_template.n > AGENT_MAX_REASONING_TEMPLATE
-        || p->context_window > AGENT_MAX_CONTEXT_WINDOW)
+        || p->context_window > AGENT_MAX_CONTEXT_WINDOW
+        || (p->elide_at
+            && (p->elide_at < AGENT_ELIDE_AT_MIN
+                || p->elide_at > AGENT_ELIDE_AT_MAX)))
         return false;
     size_t mark = scratch->off;
     Str dir = paths_dir(AGENT_DIR_CONFIG, scratch);
@@ -121,12 +133,16 @@ b8 model_profile_save(Str provider, Str model, const ModelProfile *p,
     char window[32] = {0};
     if (p->context_window)
         snprintf(window, sizeof window, "%zu", p->context_window);
-    Str keys[4] = {STR("context_window"), STR("reasoning_efforts"),
-                   STR("reasoning_effort"), STR("reasoning_template")};
-    Str vals[4] = {str_c(window), p->reasoning_efforts, p->reasoning_effort,
-                   p->reasoning_template};
+    char elide[16] = {0};
+    if (p->elide_at) snprintf(elide, sizeof elide, "%u", p->elide_at);
+    Str keys[] = {STR("context_window"), STR("elide_at"),
+                  STR("reasoning_efforts"), STR("reasoning_effort"),
+                  STR("reasoning_template")};
+    Str vals[] = {str_c(window), str_c(elide), p->reasoning_efforts,
+                  p->reasoning_effort, p->reasoning_template};
+    size_t n = sizeof keys / sizeof keys[0];
     b8 ok = dir.n && path.n && section.n && paths_ensure_dir(dir)
-            && settings_set(path, section, keys, vals, 4, 0600, scratch);
+            && settings_set(path, section, keys, vals, n, 0600, scratch);
     scratch->off = mark;
     return ok;
 }

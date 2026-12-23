@@ -30,6 +30,7 @@ b8 conv_init(Conv *c, Arena *persist, size_t cap) {
     c->touched_cap = AGENT_MAX_TOUCHED;
     c->touched_overflow = false;
     c->elide_start = 0;
+    c->elide_prev = 0;
     c->image_cut = 0;
     c->image_cut_k = 0;
     c->checkpoint = 0;
@@ -86,11 +87,13 @@ void conv_truncate(Conv *c, size_t keep) {
     c->n = keep;
     if (keep < 2) {
         c->elide_start = 0;
+        c->elide_prev = 0;
         c->touched_n = 0;
         c->touched_overflow = false;
     } else if (c->elide_start > keep) {
         c->elide_start = keep;
     }
+    if (c->elide_prev > keep) c->elide_prev = keep;
     if (c->image_cut >= keep) {
         c->image_cut = 0;
         c->image_cut_k = 0;
@@ -131,6 +134,7 @@ b8 conv_clone_head(Conv *dst, const Conv *src, size_t keep, Arena *a,
     dst->touched_n = touched;
     dst->touched_overflow = src->touched_overflow || touched < src->touched_n;
     dst->elide_start = src->elide_start > n ? n : src->elide_start;
+    dst->elide_prev = src->elide_prev > n ? n : src->elide_prev;
     dst->image_cut = src->image_cut < n ? src->image_cut : 0;
     dst->image_cut_k = src->image_cut < n ? src->image_cut_k : 0;
     dst->checkpoint = src->checkpoint < n ? src->checkpoint : 0;
@@ -264,6 +268,7 @@ size_t conv_elide_next(const Conv *c) {
 b8 conv_elide_advance(Conv *c) {
     size_t at = conv_elide_next(c);
     if (at <= c->elide_start) return false;
+    c->elide_prev = c->elide_start;
     c->elide_start = at;
     return true;
 }
@@ -280,18 +285,6 @@ static b8 conv_result_failed(const Conv *c, size_t result) {
     return str_starts(c->text[result], STR("ERROR: "));
 }
 
-/* INVARIANT: only a later call below the boundary retires a todo call. One
- * above it would stub a block the cached prefix already holds, with no
- * rebuild declared. */
-static b8 conv_todo_live(const Conv *c, size_t i, size_t recent) {
-    if (!str_eq(c->tool_name[i], STR("todo"))) return false;
-    size_t end = recent < c->n ? recent : c->n;
-    for (size_t j = i + 1; j < end; j++)
-        if (conv_is_call(c, j) && str_eq(c->tool_name[j], STR("todo")))
-            return false;
-    return true;
-}
-
 /* NOTE: grep and find were removed in 0.10. A saved session may still hold
  * their calls, so they render and elide like read. */
 static b8 tool_replayable(Str name) {
@@ -301,6 +294,21 @@ static b8 tool_replayable(Str name) {
 
 static b8 tool_args_are_work(Str name) {
     return str_eq(name, STR("patch")) || str_eq(name, STR("write"));
+}
+
+/* INVARIANT: the answer for a slot under the boundary must never change, or
+ * the provider caches everything after it again. So this looks no further
+ * ahead than the rounds and turns an advance always leaves above a slot. */
+static b8 conv_todo_replaced(const Conv *c, size_t i) {
+    size_t turns = 0, rounds = 0;
+    for (size_t j = i + 1; j < c->n; j++) {
+        if (c->role[j] == M_USER && ++turns == AGENT_ELIDE_TURNS) return false;
+        if (conv_round_head(c, j) && ++rounds > AGENT_ELIDE_ROUNDS)
+            return false;
+        if (conv_is_call(c, j) && str_eq(c->tool_name[j], STR("todo")))
+            return true;
+    }
+    return false;
 }
 
 static size_t conv_round_end(const Conv *c, size_t head) {
@@ -355,8 +363,8 @@ b8 conv_args_elided(const Conv *c, size_t i, size_t recent) {
     if (conv_slot_dropped(c, i, recent)) return false;
     if (tool_args_are_work(c->tool_name[i])) return false;
     if (conv_call_failed(c, i)) return true;
-    if (conv_todo_live(c, i, recent)) return false;
-    return c->text[i].n > AGENT_ELIDE_BYTES;
+    if (c->text[i].n <= AGENT_ELIDE_BYTES) return false;
+    return !str_eq(c->tool_name[i], STR("todo")) || conv_todo_replaced(c, i);
 }
 
 b8 conv_round_start(const Conv *c, size_t i) {
@@ -402,6 +410,7 @@ b8 conv_compact_head(Conv *c, size_t keep, Str checkpoint) {
     c->media_n[1] = 0;
     c->n = 2 + tail;
     c->elide_start = 0;
+    c->elide_prev = 0;
     c->image_cut = 0;
     c->image_cut_k = 0;
     c->checkpoint = 1;
@@ -880,27 +889,33 @@ static b8 anth_cache_ok(const Conv *c, size_t i) {
 }
 
 /* Where this request breaks the prefix, past the system block build_request
- * writes: the compaction checkpoint, the last block the elision boundary has
- * passed, and the newest block.
+ * writes: the last block under the previous elision boundary, or the
+ * compaction checkpoint until there is one; the last block under the current
+ * boundary; and the newest block.
  *
- * The second is what makes an advance partial. Moving the boundary from B0
- * to B1 rewrites only the slots in [B0, B1); everything below B0 is already
- * a note and is byte-identical, so a breakpoint the previous request left
- * under B0 keeps that head readable.
+ * NOTE: an advance rewrites only what lies between the two boundaries. The
+ * API looks for a cached prefix at most 20 blocks before a breakpoint, so
+ * without one at the previous boundary it writes everything again.
  *
  * INVARIANT: these must come back in ascending slot order and must never
  * number more than three, or the request carries more than the four
  * cache_control blocks the API accepts, in an order it refuses. */
 #define ANTH_CACHE_POINTS 3
-static size_t anth_cache_points(const Conv *c, size_t *out) {
-    size_t n = 0;
-    if (c->checkpoint && anth_cache_ok(c, c->checkpoint))
-        out[n++] = c->checkpoint;
-    for (size_t j = c->elide_start; j-- > 0;) {
+static size_t anth_cache_under(const Conv *c, size_t end, size_t *out,
+                               size_t n) {
+    for (size_t j = end; j-- > 0;) {
         if (!anth_cache_ok(c, j)) continue;
         if (!n || out[n - 1] < j) out[n++] = j;
         break;
     }
+    return n;
+}
+
+static size_t anth_cache_points(const Conv *c, size_t *out) {
+    size_t n = anth_cache_under(c, c->elide_prev, out, 0);
+    if (!n && c->checkpoint && anth_cache_ok(c, c->checkpoint))
+        out[n++] = c->checkpoint;
+    n = anth_cache_under(c, c->elide_start, out, n);
     for (size_t j = c->n; j-- > 0;) {
         if (c->role[j] != M_USER && c->role[j] != M_TOOL) continue;
         if (!anth_has_plain_block(c, j)) continue;

@@ -197,8 +197,7 @@ size_t ctx_compact_split(const CtxGauge *g, const Conv *c) {
     return keep >= 2 ? keep : 0;
 }
 
-size_t ctx_elide_gain(const CtxGauge *g, const Conv *c) {
-    if (!g || !c) return 0;
+static size_t ctx_elide_gain(const CtxGauge *g, const Conv *c) {
     size_t from = conv_elide_start(c), to = conv_elide_next(c);
     if (to <= from) return 0;
     f64 slope = g->slope > 0 ? g->slope : CTX_SLOPE_DEFAULT;
@@ -210,6 +209,14 @@ size_t ctx_elide_gain(const CtxGauge *g, const Conv *c) {
         saved += ctx_slot_media(c, i, from) - ctx_slot_media(c, i, to);
     }
     return saved > 0 ? (size_t)saved : 0;
+}
+
+b8 ctx_elide_due(const CtxGauge *g, const Conv *c, u32 percent, size_t *gain) {
+    *gain = 0;
+    if (!ctx_over(g, c, percent)) return false;
+    *gain = ctx_elide_gain(g, c);
+    f64 point = (f64)g->window * (f64)percent / 100.0;
+    return (f64)*gain >= point * (f64)AGENT_ELIDE_MIN_GAIN_PCT / 100.0;
 }
 
 Str cache_cause_name(CacheCause cause) {

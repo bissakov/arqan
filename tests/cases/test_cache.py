@@ -208,7 +208,7 @@ def test_a_change_keeps_its_arguments_below_the_boundary(ctx):
 
 
 def test_a_new_step_list_leaves_the_old_one_below_the_boundary(ctx):
-    """A todo call stubs only when the boundary passes the call after it.
+    """A todo call under the boundary keeps the list it went out with.
 
     The newest step list below the boundary went out whole. A new todo call
     above the boundary used to stub it, which rewrote the cached prefix with
