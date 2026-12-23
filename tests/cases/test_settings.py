@@ -74,6 +74,7 @@ def test_the_rows_are_grouped_under_headings(ctx):
         ("Text wrap", "Display"),
         ("Stream replies", "Conversation"),
         ("Max tokens", "Conversation"),
+        ("Elide at", "Context"),
         ("Compact at", "Context"),
         ("Auto-answer after", "Questions"),
         ("Subagents", "Delegation"),

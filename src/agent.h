@@ -36,7 +36,7 @@ typedef bool b8;
 #define AGENT_ARENA_BYTES        (1u << 27)
 #define AGENT_PERSIST_BYTES      (1u << 26)
 #define AGENT_SCREEN_BYTES       (1u << 15)
-#define AGENT_MAX_MESSAGES       4096
+#define AGENT_MAX_MESSAGES       16384
 #define AGENT_MAX_TOKENS         32768
 #define AGENT_MAX_TOOLS          64
 #define AGENT_MAX_TOOL_CALLS     1024
@@ -91,7 +91,9 @@ _Static_assert((AGENT_MAX_IMAGE_BYTES + 2) / 3 * 4 + 1024
 #define AGENT_ELIDE_ROUNDS       4
 #define AGENT_ELIDE_BYTES        512
 #define AGENT_ELIDE_AT           75
-#define AGENT_ELIDE_MIN_GAIN_PCT 10
+#define AGENT_ELIDE_AT_MIN       20
+#define AGENT_ELIDE_AT_MAX       94
+#define AGENT_ELIDE_MIN_GAIN_PCT 13
 #define AGENT_CACHE_TTL_S        300.0
 #define AGENT_ROUND_WAIT_S       280
 #define AGENT_CACHE_HISTORY      3
@@ -708,6 +710,7 @@ b8 favorites_forget(Str provider, Arena *scratch);
 typedef struct {
     Str reasoning_efforts, reasoning_effort, reasoning_template;
     size_t context_window;
+    u32 elide_at;
     b8 configured;
 } ModelProfile;
 
@@ -945,6 +948,8 @@ typedef struct {
     CompactMode compact;
     u32 compact_at;
     u32 elide_at;
+    u32 model_elide_at;
+    b8 elide_from_env;
     b8 compact_small;
     CacheGuardMode cache_guard;
     b8 subagents;
@@ -982,6 +987,7 @@ b8 config_set_endpoint(Config *c, Str name, Str base_url, Str model,
                        ApiKind api, Str key);
 b8 config_set_model_profile(Config *c, const ModelProfile *p);
 b8 config_set_reasoning(Config *c, Str effort);
+u32 config_elide_at(const Config *c);
 
 
 typedef struct {
@@ -1674,6 +1680,7 @@ typedef struct {
     size_t touched_n, touched_cap;
     b8 touched_overflow;
     size_t elide_start;
+    size_t elide_prev;
     size_t image_cut;
     u16 image_cut_k;
     size_t checkpoint;
@@ -2280,7 +2287,7 @@ size_t ctx_compact_split(const CtxGauge *g, const Conv *c);
 
 b8 ctx_compact_worth(const CtxGauge *g, const Conv *c, size_t keep);
 
-size_t ctx_elide_gain(const CtxGauge *g, const Conv *c);
+b8 ctx_elide_due(const CtxGauge *g, const Conv *c, u32 percent, size_t *gain);
 
 
 /* ---- prompt cache guard --------------------------------------------------

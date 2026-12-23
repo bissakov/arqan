@@ -2470,6 +2470,20 @@ static const char *help_toggle(b8 on) {
     return on ? "on" : "off";
 }
 
+static void elide_text(const Config *cfg, char *out, size_t cap) {
+    u32 at = config_elide_at(cfg);
+    if (!at) {
+        snprintf(out, cap, "off");
+        return;
+    }
+    b8 late = cfg->compact == COMPACT_AUTO && at >= cfg->compact_at;
+    snprintf(out, cap, "%u%%%s%s", at,
+             cfg->model_elide_at ? " for this model" : "",
+             !cfg->context_window ? " (no window set)"
+             : late               ? " (compacts first)"
+                                  : "");
+}
+
 
 static void help_path(Buf *b, const char *label, Str path) {
     buf_putf(b, "- %s: ", label);
@@ -2613,6 +2627,9 @@ static Str help_build(Agent *ag) {
              : cfg->compact == COMPACT_MANUAL ? "manual"
                                               : "auto",
              cfg->compact_at, cfg->compact_small ? "small" : "main");
+    char elide[64];
+    elide_text(cfg, elide, sizeof elide);
+    buf_putf(&b, "- elide old tool output at: %s\n", elide);
     buf_putf(&b, "- retries after an empty response: %d\n", cfg->retries);
     buf_putf(&b, "- initial retry delay: %d ms\n", cfg->retry_delay_ms);
     if (cfg->stream_timeout_ms > 0)
@@ -3742,11 +3759,13 @@ static b8 edit_model_profile(Config *cfg, Str provider, Str model,
     ModelProfile old;
     model_profile_load(&old, provider, model, scratch, scratch);
     char window[32] = {0};
+    char elide[16] = {0};
     char efforts[AGENT_MAX_REASONING_LIST + 1] = {0};
     char effort[AGENT_MAX_REASONING_LIST + 1] = {0};
     char templ[AGENT_MAX_REASONING_TEMPLATE + 1] = {0};
     if (old.context_window)
         snprintf(window, sizeof window, "%zu", old.context_window);
+    if (old.elide_at) snprintf(elide, sizeof elide, "%u", old.elide_at);
     const TuiCmd modes[] = {
         {STR("Off"), STR("Send no reasoning fields, and forget the efforts")},
         {STR("Named efforts"), STR("Choose from user-defined string values")},
@@ -3757,6 +3776,9 @@ static b8 edit_model_profile(Config *cfg, Str provider, Str model,
                                             : 0;
     if (!tui_ask_edit(STR("context window (tokens; empty is unknown)"), true,
                       window, sizeof window)
+        || !tui_ask_edit(STR("elide old tool output at (percent of the "
+                             "window; empty uses elide_at)"),
+                         true, elide, sizeof elide)
         || !tui_pick(STR("reasoning control for this model"), modes, 3,
                      TUI_PICK_FIRST, mode, &mode))
         return false;
@@ -3788,6 +3810,15 @@ static b8 edit_model_profile(Config *cfg, Str provider, Str model,
             return false;
         }
         p.context_window = (size_t)n;
+    }
+    if (elide[0]) {
+        b8 ok = conf_value_ok(CONF_ELIDE_AT, str_c(elide));
+        p.elide_at = ok ? (u32)str_int(str_c(elide), NULL) : 0;
+        if (!ok || p.elide_at >= cfg->compact_at) {
+            notice_fmt("elide_at must be at least %d and below compact_at (%u)",
+                       AGENT_ELIDE_AT_MIN, cfg->compact_at);
+            return false;
+        }
     }
     if (!model_profile_save(provider, model, &p, scratch)
         || (live && !config_set_model_profile(cfg, &p))) {
@@ -4737,6 +4768,7 @@ enum {
     SET_EFFORT,
     SET_PERMISSIONS,
     SET_RESUME_LAST,
+    SET_ELIDE,
     SET_COMPACT,
     SET_COMPACT_AT,
     SET_COMPACT_MODEL,
@@ -5023,6 +5055,40 @@ static b8 remember_reasoning(Config *cfg, Arena *scratch, Str effort) {
     return ok;
 }
 
+#define ELIDE_AT_STEP 5u
+static u32 elide_at_step(u32 cur, i32 dir, u32 compact_at) {
+    if (dir > 0 && cur + ELIDE_AT_STEP >= compact_at) return cur;
+    if (dir > 0 && cur) return cur + ELIDE_AT_STEP;
+    return cur < AGENT_ELIDE_AT_MIN + ELIDE_AT_STEP ? AGENT_ELIDE_AT_MIN
+                                                    : cur - ELIDE_AT_STEP;
+}
+
+static b8 remember_model_elide(const Config *cfg, Arena *scratch) {
+    size_t mark = scratch->off;
+    ModelProfile p;
+    model_profile_load(&p, cfg->provider, cfg->model, scratch, scratch);
+    p.elide_at = cfg->model_elide_at;
+    b8 ok = model_profile_save(cfg->provider, cfg->model, &p, scratch);
+    scratch->off = mark;
+    return ok;
+}
+
+static void step_elide(Agent *ag, i32 dir) {
+    Config *cfg = ag->cfg;
+    u32 next = elide_at_step(config_elide_at(cfg), dir, cfg->compact_at);
+    if (cfg->model_elide_at) {
+        cfg->model_elide_at = next;
+        if (!remember_model_elide(cfg, ag->scratch))
+            tui_notice(STR("setting changed but was not remembered: could not "
+                           "write provider settings"));
+        return;
+    }
+    cfg->elide_at = next;
+    char value[16];
+    snprintf(value, sizeof value, "%u", next);
+    remember_ui(ag->scratch, CONF_ELIDE_AT, str_c(value));
+}
+
 static i32 step_direction(Str arg) {
     arg = str_trim(arg);
     if (str_eq(arg, STR("next"))) return 1;
@@ -5227,6 +5293,9 @@ static size_t settings_build(void *ud) {
     }
 
     settings_heading(v, STR("Context"));
+    char elide[64];
+    elide_text(cfg, elide, sizeof elide);
+    settings_text(v, SET_ELIDE, STR("Elide at"), elide);
     const Str compact_opts[3] = {STR("Off"), STR("Manual"), STR("Auto")};
     settings_choice(v, SET_COMPACT, STR("Compact context"), compact_opts, 3,
                     (size_t)cfg->compact);
@@ -5431,6 +5500,7 @@ static void settings_apply(SettingsView *v, size_t row, i32 delta) {
                 remember_ui(scratch, CONF_MAX_TOKENS, str_c(value));
             }
             break;
+        case SET_ELIDE: step_elide(ag, delta); break;
         case SET_COMPACT: {
             const Str names[3] = {STR("off"), STR("manual"), STR("auto")};
             i32 next = (i32)cfg->compact + (delta > 0 ? 1 : -1);
@@ -6070,10 +6140,9 @@ static b8 compact_auto(Agent *ag, size_t keep, b8 *interrupted) {
 }
 
 static void elide_if_needed(Agent *ag) {
-    const Config *cfg = ag->cfg;
-    if (!cfg->elide_at || !ctx_over(&g_ctx, ag->conv, cfg->elide_at)) return;
-    size_t gain = ctx_elide_gain(&g_ctx, ag->conv);
-    if (gain < g_ctx.window * AGENT_ELIDE_MIN_GAIN_PCT / 100) return;
+    size_t gain = 0;
+    if (!ctx_elide_due(&g_ctx, ag->conv, config_elide_at(ag->cfg), &gain))
+        return;
     if (!conv_elide_advance(ag->conv)) return;
     cache_guard_cause(&g_cache, CACHE_CAUSE_ELIDE, gain);
     ctx_sync(&g_ctx, ag->conv);
@@ -7045,7 +7114,8 @@ i32 main(i32 argc, char **argv) {
     conf_resolve(&conf, &persist, &scratch);
     config_load(&cfg, &conf, &persist);
     cli_apply(&opts, &cfg);
-    if (cfg.provider.n && !apply_model_profile(&cfg, &scratch)) {
+    if (cfg.provider.n && opts.model.p
+        && !apply_model_profile(&cfg, &scratch)) {
         fprintf(stderr, AGENT_NAME ": cannot store model settings\n");
         return 1;
     }

@@ -111,8 +111,8 @@ static const ConfSpec k_conf[CONF_N] = {
                       true},
     [CONF_COMPACT_AT] = {"compact_at", CONF_TEXT(AGENT_COMPACT_AT), NULL,
                          CV_NUM, 50, 95, 0, true},
-    [CONF_ELIDE_AT] = {"elide_at", CONF_TEXT(AGENT_ELIDE_AT), NULL, CV_NUM, 20,
-                       94, 0, true},
+    [CONF_ELIDE_AT] = {"elide_at", CONF_TEXT(AGENT_ELIDE_AT), NULL, CV_NUM,
+                       AGENT_ELIDE_AT_MIN, AGENT_ELIDE_AT_MAX, 0, true},
     [CONF_COMPACT_MODEL] = {"compact_model", "main", "main,small", CV_ENUM, 0,
                             0, 0, true},
     [CONF_CACHE_GUARD] = {"cache_guard", "stop", "stop,warn,off", CV_ENUM, 0, 0,
@@ -475,6 +475,19 @@ b8 config_set_endpoint(Config *c, Str name, Str base_url, Str model,
     return !model.n || config_set_model(c, model);
 }
 
+static u32 elide_below_compact(u32 elide_at, u32 compact_at) {
+    if (elide_at < compact_at) return elide_at;
+    agent_log(AGENT_LOG_WARN,
+              "ignoring elide_at %u: it must be below compact_at %u", elide_at,
+              compact_at);
+    return 0;
+}
+
+static void config_take_model_elide(Config *c, u32 elide_at) {
+    c->model_elide_at =
+        c->elide_from_env ? 0 : elide_below_compact(elide_at, c->compact_at);
+}
+
 b8 config_set_model_profile(Config *c, const ModelProfile *p) {
     if (!c || !p || p->reasoning_efforts.n > AGENT_MAX_REASONING_LIST
         || p->reasoning_effort.n > AGENT_MAX_REASONING_LIST
@@ -495,7 +508,12 @@ b8 config_set_model_profile(Config *c, const ModelProfile *p) {
     c->reasoning_effort = p->reasoning_effort.n ? effort : (Str){0};
     c->reasoning_template = p->reasoning_template.n ? templ : (Str){0};
     c->context_window = p->context_window;
+    config_take_model_elide(c, p->elide_at);
     return true;
+}
+
+u32 config_elide_at(const Config *c) {
+    return c->model_elide_at ? c->model_elide_at : c->elide_at;
 }
 
 b8 config_set_reasoning(Config *c, Str effort) {
@@ -548,13 +566,10 @@ b8 config_load(Config *c, const Conf *conf, Arena *persist) {
                  : str_eq(compact, STR("manual")) ? COMPACT_MANUAL
                                                   : COMPACT_AUTO;
     c->compact_at = (u32)conf_num(conf, CONF_COMPACT_AT);
-    c->elide_at = (u32)conf_num(conf, CONF_ELIDE_AT);
-    if (c->elide_at >= c->compact_at) {
-        agent_log(AGENT_LOG_WARN,
-                  "ignoring elide_at %u: it must be below compact_at %u",
-                  c->elide_at, c->compact_at);
-        c->elide_at = 0;
-    }
+    c->elide_at =
+        elide_below_compact((u32)conf_num(conf, CONF_ELIDE_AT), c->compact_at);
+    c->elide_from_env =
+        c->elide_at && conf->origin[CONF_ELIDE_AT] == CONF_FROM_ENV;
     c->compact_small = str_eq(conf_str(conf, CONF_COMPACT_MODEL), STR("small"));
     c->subagents = conf_bool(conf, CONF_SUBAGENTS);
     c->subagent_small =
@@ -576,6 +591,7 @@ b8 config_load(Config *c, const Conf *conf, Arena *persist) {
     c->reasoning_effort = conf->model_profile.reasoning_effort;
     c->reasoning_template = conf->model_profile.reasoning_template;
     c->context_window = conf->model_profile.context_window;
+    config_take_model_elide(c, conf->model_profile.elide_at);
 
     const char *sys = getenv(AGENT_ENV_PREFIX "SYSTEM_PROMPT");
     if (sys && *sys) c->system_prompt = str_dup(persist, str_c(sys));

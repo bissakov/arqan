@@ -221,6 +221,11 @@ note (`elide_at`, 75% of the window by default). At `compact_at` (85%) it
 summarizes the session and continues in a new one. Set `compact = "manual"`
 to only compact with `/compact`, or `"off"` to never do it.
 
+A model with a large window often works better with less in it. Give that
+model a lower `elide_at` with Ctrl-E in `/model`: at `20`, a model with a 1M
+window replaces old tool output from 200k tokens on, and still has the whole
+window before arqan compacts.
+
 ## Configure
 
 ### Providers and keys
@@ -266,6 +271,10 @@ base_url = "https://api.openai.com/v1"
 api = "openai"             # or "anthropic"
 model = "example-model"    # default model for this provider
 small_model = "example-small-model"
+
+[providers.openai.models."example-model"]
+context_window = 1000000   # tokens
+elide_at = 20              # used for this model instead of the shared setting
 ```
 
 A setting can come from several places. Later ones win:
@@ -309,7 +318,7 @@ that others can write to.
 | `api` | `openai` | `openai` or `anthropic` |
 | `api_key` | | API key |
 | `max_tokens` | `32768` | Most tokens one reply may use |
-| `max_messages` | `4096` | Most messages in one conversation |
+| `max_messages` | `16384` | Most messages in one conversation |
 | `temperature` | | Sampling temperature from 0 to 2, sent only in Chat mode with no reasoning level |
 | `stream` | `true` | Show a reply as it arrives |
 | `mode` | `build` | `build`, `plan` or `chat` |
@@ -327,7 +336,7 @@ that others can write to.
 | `resume_last` | `false` | Start in this directory's newest session |
 | `compact` | `auto` | `off`, `manual` or `auto` |
 | `compact_at` | `85` | Percent of the context window that triggers compaction |
-| `elide_at` | `75` | Percent at which old tool output is replaced by a note |
+| `elide_at` | `75` | Percent at which old tool output is replaced by a note, from 20 to 94 and below `compact_at`; a model can have its own |
 | `compact_model` | `main` | `main` or `small` |
 | `cache_guard` | `stop` | On a prompt cache rebuild arqan did not cause: `stop`, `warn` or `off` |
 | `subagents` | `true` | Offer the `task` tool |

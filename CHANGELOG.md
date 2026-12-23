@@ -40,9 +40,19 @@
   as a story instead of as work done.
 - A `mode` set in `.arqan/config.toml` beats the mode remembered from other
   directories, and switching modes there is not remembered.
+- A model can have its own `elide_at`, set in
+  `[providers.<name>.models."<model>"]` or with Ctrl-E in `/model`. With a
+  low one, a model with a large context window replaces old tool output early
+  and still has the whole window before it compacts.
+- `/settings` shows and changes `elide_at` as "Elide at".
 
 ### Changed
 
+- Old tool output is replaced once that frees 13% of the tokens `elide_at`
+  stands for. Before, it had to free 10% of the context window, so an
+  `elide_at` well below 75 could let requests grow far past it.
+- `max_messages` is 16384 by default, up from 4096. A long job in a large
+  context window could reach the old limit and stop.
 - `/settings` groups its rows under headings, with the tools last. Searching
   for a heading lists the rows under it.
 - `/settings` lists each MCP server's tools under the server's name, without
@@ -78,6 +88,11 @@
 
 ### Fixed
 
+- On the Anthropic API, replacing old tool output a second time in a session
+  often wrote the whole conversation to the prompt cache again. Now it writes
+  only what changed.
+- A new step list no longer shortens one sent many rounds before it, which
+  made the provider cache everything after the old list again.
 - A job's age counted from when bash detached it, so it left out the time
   bash waited first. It now counts from the start of the command, in the
   job's results, in `job` list and in the spinner.
