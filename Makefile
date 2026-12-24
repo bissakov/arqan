@@ -76,10 +76,10 @@ HL_BIN  := $(BINDIR)/arqan-highlight
 HL_OWN  := $(BUILDDIR)/highlight/arqan-highlight.o $(BUILDDIR)/highlight/queries.o
 HL_LANG := c cpp rust go python javascript typescript tsx bash json toml yaml \
            csharp ini properties gitattributes requirements xml dockerfile \
-           cmake nix hcl make
+           cmake nix hcl make kotlin
 HL_PARSE := $(addprefix $(BUILDDIR)/highlight/,$(addsuffix -parser.o,$(HL_LANG)))
 HL_SCAN_LANG := cpp rust python javascript typescript tsx bash toml yaml csharp \
-                properties xml dockerfile cmake nix hcl
+                properties xml dockerfile cmake nix hcl kotlin
 HL_SCAN := $(addprefix $(BUILDDIR)/highlight/,$(addsuffix -scanner.o,$(HL_SCAN_LANG)))
 HL_OBJ  := $(HL_OWN) $(BUILDDIR)/highlight/tree-sitter.o $(HL_PARSE) $(HL_SCAN)
 HL_CPPFLAGS := -Isrc -Ihighlight -Ivendor/tree-sitter/include \

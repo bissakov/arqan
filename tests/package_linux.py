@@ -23,7 +23,7 @@ HEADER = ROOT / "src/agent.h"
 LICENSES = {
     "bash.txt", "c.txt", "cmake.txt", "cpp.txt", "csharp.txt",
     "dockerfile.txt", "gitattributes.txt", "go.txt", "hcl.txt", "ini.txt",
-    "javascript.txt", "json.txt", "make.txt", "nix.txt",
+    "javascript.txt", "json.txt", "kotlin.txt", "make.txt", "nix.txt",
     "nvim-treesitter.txt", "properties.txt", "python.txt",
     "requirements.txt", "rust.txt", "toml.txt", "tree-sitter.txt",
     "typescript.txt", "xml.txt", "yaml.txt",

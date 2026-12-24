@@ -4,6 +4,9 @@
 
 ### Added
 
+- Kotlin has syntax highlighting, and works in the `outline`, `definition`
+  and `callers` modes of `code_search` and in the definition hunks of
+  `patch`.
 - The model can start a shell command as a background job right away, with
   `background` on `bash`, and run up to 8 jobs at once. When all 8 slots
   are taken, a new background start is refused instead of being waited

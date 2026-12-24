@@ -14,7 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define YHL_LANG_COUNT 23u
+#define YHL_LANG_COUNT 24u
 #define YHL_WORK_MAX   (8u << 20)
 
 typedef const TSLanguage *(*LanguageFn)(void);
@@ -42,6 +42,7 @@ const TSLanguage *tree_sitter_cmake(void);
 const TSLanguage *tree_sitter_nix(void);
 const TSLanguage *tree_sitter_hcl(void);
 const TSLanguage *tree_sitter_make(void);
+const TSLanguage *tree_sitter_kotlin(void);
 
 typedef struct {
     const char *name;
@@ -104,6 +105,7 @@ static Language languages[YHL_LANG_COUNT] = {
      NULL, 0},
     {"make", "make makefile mk", "makefile gnumakefile .mk .mak",
      tree_sitter_make, NULL, 0},
+    {"kotlin", "kotlin kt kts", ".kt .kts", tree_sitter_kotlin, NULL, 0},
 };
 
 typedef struct {

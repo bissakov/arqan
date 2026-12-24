@@ -13,7 +13,7 @@ LANGUAGES = (
     "c", "cpp", "rust", "go", "python", "javascript", "typescript",
     "tsx", "bash", "json", "toml", "yaml", "csharp", "ini", "properties",
     "gitattributes", "requirements", "xml", "dockerfile", "cmake", "nix",
-    "hcl", "make",
+    "hcl", "make", "kotlin",
 )
 INHERITS = re.compile(r"^;\s*inherits\s*:\s*(.+?)\s*$", re.MULTILINE)
 # The TypeScript repository ships only its additions; consumers combine them
