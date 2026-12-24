@@ -89,7 +89,7 @@ def test_helper_diagnostics_are_stable(ctx):
         "c", "cpp", "rust", "go", "python", "javascript", "typescript",
         "tsx", "bash", "json", "toml", "yaml", "csharp", "ini", "properties",
         "gitattributes", "requirements", "xml", "dockerfile", "cmake", "nix",
-        "hcl", "make",
+        "hcl", "make", "kotlin",
     ]
 
 
@@ -144,6 +144,7 @@ def test_every_bundled_language_has_a_capture(ctx):
         b"nix": b'{ n = 1; s = "x"; } # c\n',
         b"hcl": b'resource "a" "b" { n = 1 } # c\n',
         b"make": b"# c\nall: main.o\n\tcc -o all main.o\n",
+        b"kotlin": b"fun main() { val n = 1 } // c\n",
     }
     proc = helper()
     try:
@@ -202,6 +203,63 @@ def test_csharp_fence_gains_syntax_colours(ctx):
     s.wait_turn_done()
     assert cell(s, "public class").bg == CODE_BG
     assert cell(s, "public class").fg == PURPLE
+    assert cell(s, '"hi"').fg == GREEN
+    assert cell(s, "// note").fg == MUTED
+
+
+def test_kotlin_resolves_by_alias_and_extension(ctx):
+    """Kotlin answers to its fence names and to .kt and .kts files."""
+    source = b'fun f(): String { return "x" } // c\n'
+    quote = source.index(b'"')
+    hints = [
+        (1, b"kotlin"), (1, b"kt"), (1, b"kts"), (1, b"Kotlin"),
+        (2, b"Main.kt"), (2, b"app/build.gradle.kts"),
+    ]
+    proc = helper()
+    try:
+        for request_id, (hint_kind, hint) in enumerate(hints, 1):
+            status, runs = request(proc, request_id, hint_kind, hint, source)
+            assert status == OK and runs, (hint, status)
+            assert any(a <= quote < b and kind == 2 for a, b, kind in runs)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=2)
+
+
+def test_kotlin_colours_only_the_tokens_it_means(ctx):
+    """A return colours its keyword, not the value, and a primary constructor
+    leaves its parameter names plain."""
+    source = (b"package demo\n"
+              b"class Box private constructor(val width: Int)\n"
+              b"fun f(): Int { return total }\n")
+
+    def kinds(runs, word):
+        at = source.index(word)
+        return {kind for a, b, kind in runs if a < at + len(word) and b > at}
+
+    proc = helper()
+    try:
+        status, runs = request(proc, 1, 1, b"kotlin", source)
+        assert status == OK
+        assert kinds(runs, b"package") == {4}, runs
+        assert kinds(runs, b"return") == {4}, runs
+        assert kinds(runs, b"total") == set(), runs
+        assert kinds(runs, b"width") == set(), runs
+    finally:
+        proc.terminate()
+        proc.wait(timeout=2)
+
+
+def test_kotlin_fence_gains_syntax_colours(ctx):
+    """A closed Kotlin fence colours keywords, strings and comments."""
+    ctx.scenario(
+        "text=```kotlin\n//+note\nclass+Greeter+{+val+s+=+\"hi\"+}\n```"
+    )
+    s = ctx.spawn()
+    s.submit("show Kotlin")
+    s.wait_turn_done()
+    assert cell(s, "class Greeter").bg == CODE_BG
+    assert cell(s, "class Greeter").fg == PURPLE
     assert cell(s, '"hi"').fg == GREEN
     assert cell(s, "// note").fg == MUTED
 

@@ -38,6 +38,7 @@ upstream licenses:
 | Go | `vendor/tree-sitter/licenses/go.txt` |
 | JavaScript | `vendor/tree-sitter/licenses/javascript.txt` |
 | JSON | `vendor/tree-sitter/licenses/json.txt` |
+| Kotlin | `vendor/tree-sitter/licenses/kotlin.txt` |
 | Python | `vendor/tree-sitter/licenses/python.txt` |
 | Rust | `vendor/tree-sitter/licenses/rust.txt` |
 | TOML | `vendor/tree-sitter/licenses/toml.txt` |

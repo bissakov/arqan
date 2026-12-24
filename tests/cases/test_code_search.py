@@ -452,8 +452,8 @@ def test_an_empty_result_names_a_missing_language(ctx):
     out = run(ctx, {"mode": "outline", "path": "notes.md"})
     assert out == ("0 definitions\n"
                    "[no c, cpp, csharp, python, rust, go, javascript, "
-                   "typescript, tsx file at notes.md; pattern and rule take "
-                   "other languages]\n"), out
+                   "typescript, tsx, kotlin file at notes.md; pattern and "
+                   "rule take other languages]\n"), out
     out = run(ctx, {"mode": "definition", "name": "helper", "lang": "c"})
     assert out == "0 definitions of helper\n[no c file at .]\n", out
     out = run(ctx, {"mode": "callers", "name": "absent", "lang": "py"})
@@ -582,6 +582,122 @@ def test_csharp_has_outline_definition_and_callers(ctx):
     assert "  11 call in Main: static void Main()" in out, out
     out = run(ctx, {"mode": "callers", "name": "Area"})
     assert "  11 call in Main" in out, out
+
+
+KT_SOURCE = """\
+package app.core
+typealias Name = String
+const val MAX = 4
+interface Shape { fun area(): Double }
+enum class Color(val hex: String) { RED("a"); fun up() = name }
+data class Point(val x: Int, y: Int)
+open class Circle<T>(r: Double) : Shape {
+    val d: Double get() = 2.0
+    constructor(n: Int) : this(n.toDouble()) { helper(n) }
+    override fun area(): Double = helper(1)
+    private suspend fun <A> helper(a: A): Double {
+        val local = 1.0
+        return local
+    }
+    companion object Named { fun make() = Circle<Int>(1) }
+}
+object Registry : Circle<Int>(2) { fun all() = Named.make() }
+fun String.shout() {
+    val c = pkg.Circle<Int>(2)
+    c?.area()
+    c.apply { area() }
+    c plus 2
+    helper<Int>(3)
+}
+"""
+
+
+def test_kotlin_has_outline_definition_and_callers(ctx):
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.kt", KT_SOURCE)
+    out = run(ctx, {"mode": "outline", "path": "a.kt"})
+    for line in ("  2 type Name", "  3 property MAX", "  4 interface Shape",
+                 "  4 fn area", "  5 enum Color", "  5 param hex",
+                 "  5 fn up", "  6 class Point", "  6 param x",
+                 "  7-16 class Circle", "  8 property d", "  9 ctor Circle",
+                 "  10 fn area", "  11-14 fn helper", "  15 object Named",
+                 "  15 fn make", "  17 object Registry", "  17 fn all",
+                 "  18-24 fn shout"):
+        assert line + "\n" in out, (line, out)
+    assert out.startswith("19 definitions in 1 file\n"), out
+    out = run(ctx, {"mode": "definition", "name": "helper", "lang": "kt"})
+    assert out.startswith("1 definition of helper\na.kt:11-14 fn helper\n"), out
+
+
+def test_kotlin_finds_constructor_infix_and_lambda_calls(ctx):
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.kt", KT_SOURCE)
+    out = run(ctx, {"mode": "callers", "name": "Circle", "lang": "kotlin"})
+    assert out.startswith("3 calls to Circle and "), out
+    assert "  15 call in make: " in out, out
+    assert "  17 call: object Registry" in out, out
+    assert "  19 call in shout: val c = " in out, out
+    out = run(ctx, {"mode": "callers", "name": "helper"})
+    assert out.startswith("3 calls to helper and "), out
+    assert "  9 call in Circle: " in out, out
+    assert "  10 call in area: " in out, out
+    assert "  23 call in shout: " in out, out
+    out = run(ctx, {"mode": "callers", "name": "area"})
+    assert "  20 call in shout: c?.area()" in out, out
+    assert "  21 call in shout: c.apply { area() }" in out, out
+    out = run(ctx, {"mode": "callers", "name": "apply"})
+    assert "  21 call in shout: " in out, out
+    out = run(ctx, {"mode": "callers", "name": "plus"})
+    assert "  22 call in shout: c plus 2" in out, out
+    out = run(ctx, {"mode": "callers", "name": "c"})
+    assert out.startswith("0 calls to c and "), out
+
+
+KT_ACCESSORS = """\
+class Box(val width: Int, private val depth: Int) {
+    val label: String
+        get() {
+            return name(width)
+        }
+    var size: Int = 0
+        // set by resize
+        private set
+    val inline: Int get() = 1
+}
+enum class Mode(val id: Int) {
+    A(1);
+    constructor() : this(0)
+}
+"""
+
+
+def test_kotlin_accessors_on_their_own_lines_are_listed(ctx):
+    """ast-grep's Kotlin tree puts such a getter or setter beside its
+    property, so the property's own range leaves it out."""
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.kt", KT_ACCESSORS)
+    out = run(ctx, {"mode": "outline"})
+    assert out == ("11 definitions in 1 file\n"
+                   "a.kt\n"
+                   "  1-10 class Box\n"
+                   "  1 param width\n"
+                   "  1 param depth\n"
+                   "  2 property label\n"
+                   "  3-5 getter label\n"
+                   "  6 property size\n"
+                   "  8 setter size\n"
+                   "  9 property inline\n"
+                   "  11-14 enum Mode\n"
+                   "  11 param id\n"
+                   "  13 ctor Mode\n"), out
+    out = run(ctx, {"mode": "definition", "name": "label"})
+    assert out.startswith("2 definitions of label\n"), out
+    assert "a.kt:3-5 getter label\n        get() {\n" in out, out
+    out = run(ctx, {"mode": "callers", "name": "name"})
+    assert "  4 call in label: return name(width)" in out, out
 
 
 def test_pattern_takes_any_language_ast_grep_knows(ctx):
@@ -780,6 +896,32 @@ def test_a_name_with_several_definitions_lists_the_headers_to_use(ctx):
     assert out.startswith("a.c +1 -1 at line 9"), out
     assert c_lines(ctx)[8] == "int helper(int y);"
     assert (ctx.work / "a.c").read_text().count("helper(int y)") == 1
+
+
+def test_a_definition_hunk_never_cuts_a_kotlin_property_short(ctx):
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.kt", KT_ACCESSORS)
+    out = patch(ctx, "--- a/a.kt\n+++ b/a.kt\n"
+                     "@@ replace definition label\n+    val label = \"x\"\n")
+    assert ("@@ replace property label 2 (lines 2-2)\n"
+            "@@ replace getter label 3 (lines 3-5)\n") in out, out
+    assert (ctx.work / "a.kt").read_text() == KT_ACCESSORS
+    out = patch(ctx, "--- a/a.kt\n+++ b/a.kt\n"
+                     "@@ replace getter label\n+        get() = \"x\"\n")
+    assert out.startswith("a.kt +1 -3 at line 3"), out
+
+
+def test_a_definition_hunk_refuses_a_kotlin_constructor_parameter(ctx):
+    """The parameter shares its line with the class, and a definition hunk
+    replaces whole lines."""
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.kt", KT_ACCESSORS)
+    out = patch(ctx, "--- a/a.kt\n+++ b/a.kt\n@@ delete definition width\n")
+    assert ("a.kt hunk 1: width in a.kt is a constructor parameter; change "
+            "it with an ordinary hunk") in out, out
+    assert (ctx.work / "a.kt").read_text() == KT_ACCESSORS
 
 
 def test_delete_removes_the_definition_and_one_blank_line_around_it(ctx):

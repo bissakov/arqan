@@ -189,6 +189,55 @@ static const CsDef k_cs_csharp[] = {
     {"property", CS_NAMED("property_declaration"), false},
 };
 
+/* NOTE: the Kotlin grammar has almost no fields, so these rules match a child
+ * by its kind. */
+#define CS_KT_NAMED(kind, name) \
+    "{kind: " kind ", has: {kind: " name ", pattern: $N}}"
+#define CS_KT_CLASS(keyword)         \
+    "{all: [{has: {regex: ^" keyword \
+    "$}}, " CS_KT_NAMED("class_declaration", "type_identifier") "]}"
+#define CS_KT_PROPERTY                                                    \
+    "kind: property_declaration, has: {kind: variable_declaration, has: " \
+    "{kind: simple_identifier, pattern: $N}}"
+/* NOTE: an accessor on its own line is a sibling of its property. */
+#define CS_KT_ACCESSOR(kind)                                         \
+    "{kind: " kind ", follows: {" CS_KT_PROPERTY ", stopBy: {kind: " \
+    "property_declaration}}}"
+#define CS_KT_PARAM "param"
+#define CS_KT_CALL                                                           \
+    "{any: [{kind: call_expression, has: {any: [{kind: simple_identifier}, " \
+    "{kind: navigation_expression}], regex: @R}}, {kind: infix_expression, " \
+    "has: {kind: simple_identifier, nthChild: 2, regex: @R}}, {kind: "       \
+    "constructor_invocation, has: {kind: user_type, has: {nthChild: "        \
+    "{position: 1, reverse: true, ofRule: {kind: type_identifier}}, regex: " \
+    "@R}}}]}"
+
+static const CsDef k_cs_kotlin[] = {
+    {"fn", CS_KT_NAMED("function_declaration", "simple_identifier"), true},
+    {"ctor",
+     "{kind: secondary_constructor, inside: {any: [{kind: class_body}, {kind: "
+     "enum_class_body}], inside: {kind: class_declaration, has: {kind: "
+     "type_identifier, pattern: $N}}}}",
+     true},
+    {"class",
+     "{all: [{not: {has: {regex: ^enum$}}}, " CS_KT_CLASS("class") "]}", false},
+    {"enum", CS_KT_CLASS("enum"), false},
+    {"interface", CS_KT_CLASS("interface"), false},
+    {"object",
+     "{any: [{kind: object_declaration}, {kind: companion_object}], has: "
+     "{kind: type_identifier, pattern: $N}}",
+     false},
+    {"type", CS_KT_NAMED("type_alias", "type_identifier"), false},
+    {"property", "{" CS_KT_PROPERTY ", not: {inside: {kind: statements}}}",
+     false},
+    {"getter", CS_KT_ACCESSOR("getter"), true},
+    {"setter", CS_KT_ACCESSOR("setter"), true},
+    {CS_KT_PARAM,
+     "{all: [{has: {kind: binding_pattern_kind}}, {kind: class_parameter, "
+     "has: {kind: simple_identifier, pattern: $N}}]}",
+     false},
+};
+
 #define CS_LANG(nm, aliases, root, call, defs, context) \
     {nm, aliases, root, call, defs, sizeof(defs) / sizeof *(defs), context}
 
@@ -209,6 +258,7 @@ static const CsLang k_cs_langs[] = {
     CS_LANG("javascript", "js jsx", "program", CS_JS_CALL, k_cs_js, false),
     CS_LANG("typescript", "ts", "program", CS_JS_CALL, k_cs_ts, false),
     CS_LANG("tsx", "", "program", CS_JS_CALL, k_cs_ts, false),
+    CS_LANG("kotlin", "kt", "source_file", CS_KT_CALL, k_cs_kotlin, false),
 };
 
 #define CS_LANGS_N (sizeof k_cs_langs / sizeof *k_cs_langs)
@@ -1954,9 +2004,16 @@ static b8 cs_definitions(const char *path, Str name, Arena *scratch,
         return false;
     }
     qsort(r->rec, r->n, sizeof *r->rec, cs_record_cmp);
+    b8 param = false;
     for (size_t i = 0; i < r->n; i++) {
         const CsRecord *d = &r->rec[i];
         if (d->kind != CS_DEF) continue;
+        /* NOTE: a definition hunk replaces whole lines, and a parameter can
+         * share its line with the class. */
+        if (str_eq(d->label, STR(CS_KT_PARAM))) {
+            param = true;
+            continue;
+        }
         if (*n < cap) {
             CodeDefinition *out = &defs[*n];
             size_t label_n = d->label.n < sizeof out->label - 1
@@ -1970,6 +2027,13 @@ static b8 cs_definitions(const char *path, Str name, Arena *scratch,
         ++*n;
     }
     if (*n) return true;
+    if (param) {
+        snprintf(err, err_cap,
+                 "%.*s in %s is a constructor parameter; change it with an "
+                 "ordinary hunk",
+                 (i32)name.n, name.p, path);
+        return false;
+    }
     Buf langs;
     buf_init(&langs, scratch, 256);
     cs_put_languages(&langs);
