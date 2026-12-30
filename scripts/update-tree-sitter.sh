@@ -54,7 +54,7 @@ chmod 700 "$WORK/tree-sitter"
 # 15 commit because its grammar imports C as a JavaScript module.
 for role in c rust go python javascript bash json toml yaml csharp ini \
     properties gitattributes requirements dockerfile cmake nix hcl make \
-    kotlin; do
+    kotlin swift; do
     (cd "$WORK/src/$role" && "$WORK/tree-sitter" generate --abi=15 \
         --js-runtime native)
 done
@@ -119,6 +119,7 @@ copy_language nix nix .
 copy_language hcl hcl . \
     "$WORK/src/nvim-treesitter/runtime/queries/hcl/highlights.scm"
 copy_language make make .
+copy_language swift swift .
 # NOTE: the query in tree-sitter-kotlin colours a whole return expression as a
 # keyword; the nvim-treesitter one colours only the keyword. Keep the grammar at
 # the revision nvim-treesitter pins, or the query may not compile.
@@ -145,9 +146,20 @@ grep -q '#include "common-scanner.h"' "$OUT/grammars/xml/scanner.c" || {
     exit 1
 }
 
+# NOTE: at the end of the source, this scanner reads past the end of a directive
+# name. Release 0.7.6 has the fix, but its parser is 12 MB larger and its query
+# takes twice as long to compile.
+sed -i 's|^\( *\)full_match = dir_idx;$|&\n\1possible_directives[dir_idx] = false;|' \
+    "$OUT/grammars/swift/scanner.c"
+[ "$(grep -c 'possible_directives\[dir_idx\] = false;' \
+    "$OUT/grammars/swift/scanner.c")" = 2 ] || {
+    echo "swift scanner: directive match not found" >&2
+    exit 1
+}
+
 for role in c cpp rust go python javascript typescript bash json toml yaml \
     csharp ini properties gitattributes requirements xml dockerfile cmake nix \
-    hcl make kotlin nvim-treesitter; do
+    hcl make kotlin swift nvim-treesitter; do
     cp -a "$WORK/src/$role/LICENSE" "$OUT/licenses/$role.txt"
 done
 

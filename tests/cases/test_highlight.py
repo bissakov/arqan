@@ -89,7 +89,7 @@ def test_helper_diagnostics_are_stable(ctx):
         "c", "cpp", "rust", "go", "python", "javascript", "typescript",
         "tsx", "bash", "json", "toml", "yaml", "csharp", "ini", "properties",
         "gitattributes", "requirements", "xml", "dockerfile", "cmake", "nix",
-        "hcl", "make", "kotlin",
+        "hcl", "make", "kotlin", "swift",
     ]
 
 
@@ -145,6 +145,7 @@ def test_every_bundled_language_has_a_capture(ctx):
         b"hcl": b'resource "a" "b" { n = 1 } # c\n',
         b"make": b"# c\nall: main.o\n\tcc -o all main.o\n",
         b"kotlin": b"fun main() { val n = 1 } // c\n",
+        b"swift": b"func main() { let n = 1 } // c\n",
     }
     proc = helper()
     try:
@@ -260,6 +261,105 @@ def test_kotlin_fence_gains_syntax_colours(ctx):
     s.wait_turn_done()
     assert cell(s, "class Greeter").bg == CODE_BG
     assert cell(s, "class Greeter").fg == PURPLE
+    assert cell(s, '"hi"').fg == GREEN
+    assert cell(s, "// note").fg == MUTED
+
+
+def test_swift_resolves_by_alias_and_extension(ctx):
+    """Swift answers to its fence name and to .swift files."""
+    source = b'func f() -> String { return "x" } // c\n'
+    quote = source.index(b'"')
+    hints = [(1, b"swift"), (1, b"Swift"), (2, b"App/Main.swift"),
+             (2, b"Package.swift")]
+    proc = helper()
+    try:
+        for request_id, (hint_kind, hint) in enumerate(hints, 1):
+            status, runs = request(proc, request_id, hint_kind, hint, source)
+            assert status == OK and runs, (hint, status)
+            assert any(a <= quote < b and kind == 2 for a, b, kind in runs)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=2)
+
+
+def test_swift_colours_only_the_tokens_it_means(ctx):
+    """A keyword is coloured without the name or value beside it."""
+    source = (b"import Foundation\n"
+              b"@MainActor final class Box { private let width = 12 }\n"
+              b"func area() async throws -> Int {\n"
+              b"    guard ready else { return total }\n"
+              b"    return await side()\n"
+              b"}\n")
+
+    def kinds(runs, word):
+        at = source.index(word)
+        return {kind for a, b, kind in runs if a < at + len(word) and b > at}
+
+    proc = helper()
+    try:
+        status, runs = request(proc, 1, 1, b"swift", source)
+        assert status == OK
+        for word in (b"import", b"final", b"class", b"private", b"let",
+                     b"func", b"async", b"throws", b"guard", b"else",
+                     b"return", b"await"):
+            assert kinds(runs, word) == {4}, (word, runs)
+        for word in (b"Foundation", b"width", b"ready", b"total"):
+            assert kinds(runs, word) == set(), (word, runs)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=2)
+
+
+def test_swift_source_may_end_inside_a_directive_or_a_string(ctx):
+    """The scanner looks ahead for the end of these tokens, and at the end of
+    the source there is none."""
+    source = b"let a = 1\n"
+    tails = [b"#if", b"#else", b"#endif", b"#", b'#"raw', b'##"a"#', b'"""\nx',
+             b"/* a /* b */", b"/", b'#"\\#(']
+    proc = helper()
+    try:
+        for request_id, tail in enumerate(tails, 1):
+            status, runs = request(proc, request_id, 1, b"swift",
+                                   source + tail)
+            assert status == OK and runs, (tail, status)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=2)
+
+
+def test_swift_strings_and_comments_end_where_they_should(ctx):
+    source = (b'let a = #"x " y"#; let n = 1\n'
+              b'let b = """\n  "quoted"\n  """; let m = 2\n'
+              b"/* outer /* inner */ still */ let k = 3\n")
+
+    def kinds(runs, word):
+        at = source.index(word)
+        return {kind for a, b, kind in runs if a < at + len(word) and b > at}
+
+    proc = helper()
+    try:
+        status, runs = request(proc, 1, 1, b"swift", source)
+        assert status == OK
+        assert kinds(runs, b'x " y') == {2}, runs
+        assert kinds(runs, b'"quoted"') == {2}, runs
+        assert kinds(runs, b"inner */ still") == {1}, runs
+        for number in (b"1", b"2", b"3"):
+            assert kinds(runs, number) == {3}, (number, runs)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=2)
+
+
+def test_swift_fence_gains_syntax_colours(ctx):
+    """A closed Swift fence colours keywords, strings and comments."""
+    ctx.scenario(
+        "text=```swift\n//+note\nstruct+Greeter+{+let+s+=+\"hi\"+}\n```"
+    )
+    s = ctx.spawn()
+    s.submit("show Swift")
+    s.wait_turn_done()
+    assert cell(s, "struct Greeter").bg == CODE_BG
+    assert cell(s, "struct Greeter").fg == PURPLE
     assert cell(s, '"hi"').fg == GREEN
     assert cell(s, "// note").fg == MUTED
 

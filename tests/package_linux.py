@@ -25,8 +25,8 @@ LICENSES = {
     "dockerfile.txt", "gitattributes.txt", "go.txt", "hcl.txt", "ini.txt",
     "javascript.txt", "json.txt", "kotlin.txt", "make.txt", "nix.txt",
     "nvim-treesitter.txt", "properties.txt", "python.txt",
-    "requirements.txt", "rust.txt", "toml.txt", "tree-sitter.txt",
-    "typescript.txt", "xml.txt", "yaml.txt",
+    "requirements.txt", "rust.txt", "swift.txt", "toml.txt",
+    "tree-sitter.txt", "typescript.txt", "xml.txt", "yaml.txt",
 }
 
 
