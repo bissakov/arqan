@@ -4,6 +4,9 @@
 
 ### Added
 
+- Swift has syntax highlighting, and works in the `outline`, `definition`
+  and `callers` modes of `code_search` and in the definition hunks of
+  `patch`.
 - Kotlin has syntax highlighting, and works in the `outline`, `definition`
   and `callers` modes of `code_search` and in the definition hunks of
   `patch`.

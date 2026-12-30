@@ -458,8 +458,8 @@ def test_an_empty_result_names_a_missing_language(ctx):
     out = run(ctx, {"mode": "outline", "path": "notes.md"})
     assert out == ("0 definitions\n"
                    "[no c, cpp, csharp, python, rust, go, javascript, "
-                   "typescript, tsx, kotlin file at notes.md; pattern and "
-                   "rule take other languages]\n"), out
+                   "typescript, tsx, kotlin, swift file at notes.md; pattern "
+                   "and rule take other languages]\n"), out
     out = run(ctx, {"mode": "definition", "name": "helper", "lang": "c"})
     assert out == "0 definitions of helper\n[no c file at .]\n", out
     out = run(ctx, {"mode": "callers", "name": "absent", "lang": "py"})
@@ -659,6 +659,146 @@ def test_kotlin_finds_constructor_infix_and_lambda_calls(ctx):
     assert "  22 call in shout: c plus 2" in out, out
     out = run(ctx, {"mode": "callers", "name": "c"})
     assert out.startswith("0 calls to c and "), out
+
+
+SWIFT_SOURCE = """\
+import Foundation
+typealias Name = String
+let maxCount = 4
+protocol Shape { associatedtype Unit
+    var side: Double { get }
+    func area() -> Double
+}
+enum Color: String { case red, green; func up() -> String { rawValue } }
+struct Point: Equatable { let x: Int
+    static func == (a: Point, b: Point) -> Bool { helper(a.x) }
+}
+open class Circle<T>: Shape {
+    lazy var side: Double = helper(1)
+    var width: Int {
+        get { helper(2) }
+        set { helper(newValue) }
+    }
+    init(n: Int) { helper(n) }
+    deinit { helper(0) }
+    subscript(i: Int) -> Int { helper(i) }
+    private func helper<A>(_ a: A) async throws -> Double {
+        let local = 1.0
+        return local
+    }
+}
+actor Bank { var total = 0 }
+extension Outer.Circle {
+    func shout() {
+        let c = Circle<Int>(n: 2)
+        let m = Module.Circle(n: 2)
+        c?.area()
+            .scaled { $0.area() }
+            .area()
+        items.area
+        callback?(1)
+        callback!(2)
+    }
+}
+macro check(_ v: Bool) = #externalMacro(module: "M", type: "T")
+func top() async {
+    let sum = helper(1) + helper(2)
+    if !area() { #check(true) }
+    let p: Point = .area(1)
+    let q: Point = sum > 0
+        ? .none
+        : .pick { 1 }
+    let r = p ?? q.pick(2)
+    let s = p == pick(3)
+    cache[0] = cache[1]
+    cache[2](3)
+    cache(4)
+}
+"""
+
+
+def test_swift_has_outline_and_definition(ctx):
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.swift", SWIFT_SOURCE)
+    out = run(ctx, {"mode": "outline", "path": "a.swift"})
+    for line in ("  2 type Name", "  3 property maxCount",
+                 "  4-7 protocol Shape", "  4 type Unit", "  5 property side",
+                 "  6 fn area", "  8 enum Color", "  8 fn up",
+                 "  9-11 struct Point", "  9 property x", "  10 fn ==",
+                 "  12-25 class Circle", "  13 property side",
+                 "  14-17 property width", "  18 init Circle",
+                 "  19 deinit Circle", "  20 subscript Circle",
+                 "  21-24 fn helper", "  26 actor Bank", "  26 property total",
+                 "  27-38 extension Outer.Circle", "  28-37 fn shout",
+                 "  39 macro check", "  40-52 fn top"):
+        assert line + "\n" in out, (line, out)
+    assert out.startswith("24 definitions in 1 file\n"), out
+    out = run(ctx, {"mode": "definition", "name": "helper", "lang": "swift"})
+    assert out.startswith(
+        "1 definition of helper\na.swift:21-24 fn helper\n"), out
+    out = run(ctx, {"mode": "definition", "name": "Circle"})
+    assert "a.swift:12-25 class Circle\n" in out, out
+    assert "a.swift:27-38 extension Outer.Circle\n" in out, out
+
+
+def test_swift_calls_are_on_their_own_line_and_name_their_scope(ctx):
+    """A call in a chain is listed where its name is, and accessors,
+    initializers and property values name the member they are in."""
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.swift", SWIFT_SOURCE)
+    out = run(ctx, {"mode": "callers", "name": "helper", "lang": "swift"})
+    assert out.startswith("9 calls to helper and "), out
+    for line in ("  10 call in ==: ", "  13 call in side: ",
+                 "  15 call in width: ", "  16 call in width: ",
+                 "  18 call in Circle: ", "  19 call in Circle: ",
+                 "  20 call in Circle: ", "  41 call in top (2 calls): "):
+        assert line in out, (line, out)
+    out = run(ctx, {"mode": "callers", "name": "area"})
+    assert out.startswith("5 calls to area and "), out
+    for line in ("  31 call in shout: c?.area()", "  32 call in shout: ",
+                 "  33 call in shout: .area()", "  34 other: items.area",
+                 "  42 call in top: ", "  43 call in top: "):
+        assert line in out, (line, out)
+
+
+def test_swift_finds_constructor_optional_and_macro_calls(ctx):
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.swift", SWIFT_SOURCE)
+    out = run(ctx, {"mode": "callers", "name": "Circle"})
+    assert out.startswith("2 calls to Circle and "), out
+    assert "  29 call in shout: let c = " in out, out
+    assert "  30 call in shout: let m = " in out, out
+    out = run(ctx, {"mode": "callers", "name": "callback"})
+    assert out.startswith("2 calls to callback"), out
+    out = run(ctx, {"mode": "callers", "name": "check"})
+    assert "  42 call in top: if !area() { #check(true) }" in out, out
+
+
+def test_swift_finds_a_call_that_ends_an_operator_expression(ctx):
+    """The grammar reads `a ?? b()` as a call of `a ?? b`."""
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.swift", SWIFT_SOURCE)
+    out = run(ctx, {"mode": "callers", "name": "pick"})
+    assert out.startswith("3 calls to pick and 0 other "), out
+    assert "  46 call in top: : .pick { 1 }" in out, out
+    assert "  47 call in top: let r = " in out, out
+    assert "  48 call in top: let s = " in out, out
+
+
+def test_a_swift_subscript_is_a_mention_and_not_a_call(ctx):
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.swift", SWIFT_SOURCE)
+    out = run(ctx, {"mode": "callers", "name": "cache"})
+    assert out == ("1 call to cache and 2 other mentions in 1 file\n"
+                   "a.swift\n"
+                   "  49 other: cache[0] = cache[1]\n"
+                   "  50 other: cache[2](3)\n"
+                   "  51 call in top: cache(4)\n"), out
 
 
 KT_ACCESSORS = """\
@@ -916,6 +1056,20 @@ def test_a_definition_hunk_never_cuts_a_kotlin_property_short(ctx):
     out = patch(ctx, "--- a/a.kt\n+++ b/a.kt\n"
                      "@@ replace getter label\n+        get() = \"x\"\n")
     assert out.startswith("a.kt +1 -3 at line 3"), out
+
+
+def test_a_definition_hunk_replaces_a_swift_member_whole(ctx):
+    if not have_ast_grep():
+        return
+    ctx.write_file("a.swift", SWIFT_SOURCE)
+    out = patch(ctx, "--- a/a.swift\n+++ b/a.swift\n"
+                     "@@ replace definition width\n+    var width = 1\n"
+                     "@@ delete init Circle\n")
+    assert out.startswith("a.swift +1 -5 at "), out
+    assert (ctx.work / "a.swift").read_text() == SWIFT_SOURCE.replace(
+        "    var width: Int {\n        get { helper(2) }\n"
+        "        set { helper(newValue) }\n    }\n"
+        "    init(n: Int) { helper(n) }\n", "    var width = 1\n")
 
 
 def test_a_definition_hunk_refuses_a_kotlin_constructor_parameter(ctx):

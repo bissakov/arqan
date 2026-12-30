@@ -41,6 +41,7 @@ upstream licenses:
 | Kotlin | `vendor/tree-sitter/licenses/kotlin.txt` |
 | Python | `vendor/tree-sitter/licenses/python.txt` |
 | Rust | `vendor/tree-sitter/licenses/rust.txt` |
+| Swift | `vendor/tree-sitter/licenses/swift.txt` |
 | TOML | `vendor/tree-sitter/licenses/toml.txt` |
 | TypeScript and TSX | `vendor/tree-sitter/licenses/typescript.txt` |
 | YAML | `vendor/tree-sitter/licenses/yaml.txt` |

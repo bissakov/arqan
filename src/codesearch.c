@@ -238,6 +238,67 @@ static const CsDef k_cs_kotlin[] = {
      false},
 };
 
+/* NOTE: in the Swift grammar, class_declaration is also the node of a struct,
+ * enum, actor and extension. */
+#define CS_SW_TYPE(keyword)                                            \
+    "{kind: class_declaration, all: [{has: {field: declaration_kind, " \
+    "regex: ^" keyword "$}}, {has: {field: name, pattern: $N}}]}"
+#define CS_SW_MEMBER(kind)                                             \
+    "{kind: " kind ", inside: {any: [{kind: class_body}, {kind: "      \
+    "enum_class_body}, {kind: protocol_body}], inside: {has: {field: " \
+    "name, pattern: $N}}}}"
+/* NOTE: the call rule matches the called name, not the whole call, so a call
+ * in a chain is on its own line. The grammar reads `a[0]` as a call of `a`,
+ * and `a ?? b()` as a call of `a ?? b`. */
+#define CS_SW_CALL_NODE                                            \
+    "{kind: call_expression, not: {has: {kind: call_suffix, has: " \
+    "{kind: value_arguments, regex: '^\\['}}}}"
+#define CS_SW_TAIL(field) \
+    "{inside: {field: " field ", inside: " CS_SW_CALL_NODE "}}"
+#define CS_SW_HOSTED                                             \
+    "any: [{inside: {any: [" CS_SW_CALL_NODE ", {kind: "         \
+    "macro_invocation}]}}, " CS_SW_TAIL("expr") ", " CS_SW_TAIL( \
+        "rhs") ", " CS_SW_TAIL("if_false") ", " CS_SW_TAIL("if_nil") "]"
+#define CS_SW_CALLEE                                                           \
+    "any: [{" CS_SW_HOSTED "}, {inside: {field: target, all: [{any: "          \
+    "[{kind: prefix_expression}, {kind: postfix_expression}]}, {" CS_SW_HOSTED \
+    "}]}}]"
+#define CS_SW_CALL                                                           \
+    "{any: [{kind: simple_identifier, regex: @R, " CS_SW_CALLEE              \
+    "}, {kind: simple_identifier, regex: @R, inside: {kind: "                \
+    "navigation_suffix, inside: {kind: navigation_expression, " CS_SW_CALLEE \
+    "}}}, {kind: type_identifier, regex: @R, nthChild: {position: 1, "       \
+    "reverse: true, ofRule: {kind: type_identifier}}, inside: {kind: "       \
+    "user_type, inside: {kind: constructor_expression}}}]}"
+
+static const CsDef k_cs_swift[] = {
+    {"fn",
+     "{any: [{kind: function_declaration}, {kind: "
+     "protocol_function_declaration}], has: {field: name, pattern: $$N}}",
+     true},
+    {"init", CS_SW_MEMBER("init_declaration"), true},
+    {"deinit", CS_SW_MEMBER("deinit_declaration"), true},
+    {"subscript", CS_SW_MEMBER("subscript_declaration"), true},
+    {"class", CS_SW_TYPE("class"), false},
+    {"struct", CS_SW_TYPE("struct"), false},
+    {"enum", CS_SW_TYPE("enum"), false},
+    {"actor", CS_SW_TYPE("actor"), false},
+    {"extension", CS_SW_TYPE("extension"), false},
+    {"protocol", CS_NAMED("protocol_declaration"), false},
+    {"type",
+     CS_NAMED_ANY("typealias_declaration", "associatedtype_declaration"),
+     false},
+    {"property",
+     "{any: [{kind: property_declaration}, {kind: "
+     "protocol_property_declaration}], not: {inside: {kind: statements}}, "
+     "has: {field: name, kind: pattern, has: {field: bound_identifier, "
+     "pattern: $N}}}",
+     true},
+    {"macro",
+     "{kind: macro_declaration, has: {kind: simple_identifier, pattern: $N}}",
+     false},
+};
+
 #define CS_LANG(nm, aliases, root, call, defs, context) \
     {nm, aliases, root, call, defs, sizeof(defs) / sizeof *(defs), context}
 
@@ -259,6 +320,7 @@ static const CsLang k_cs_langs[] = {
     CS_LANG("typescript", "ts", "program", CS_JS_CALL, k_cs_ts, false),
     CS_LANG("tsx", "", "program", CS_JS_CALL, k_cs_ts, false),
     CS_LANG("kotlin", "kt", "source_file", CS_KT_CALL, k_cs_kotlin, false),
+    CS_LANG("swift", "", "source_file", CS_SW_CALL, k_cs_swift, false),
 };
 
 #define CS_LANGS_N (sizeof k_cs_langs / sizeof *k_cs_langs)
