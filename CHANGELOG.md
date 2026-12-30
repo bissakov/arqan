@@ -130,6 +130,8 @@
   escapes the line instead of reaching the model.
 - A note to the model counted as one of your messages when old tool output
   was replaced, so the output of one more turn was replaced.
+- A refused step list showed its error twice, once in the call and once in
+  the result. It now shows only in the result.
 
 ## [0.13.0] - 2026-12-04
 

@@ -314,9 +314,6 @@ static void render_todo_call(Str args, Arena *scratch, const Conv *c,
     tui_block();
     if (!todo_parse(args, scratch, &l, err, sizeof err)) {
         tui_write_tool(STR("\u25c6  todo\n"));
-        tui_write_dim(STR("\u2502 "));
-        tui_write_error(clip(str_c(err), R_LINE_BYTES));
-        tui_write(STR("\n"));
         return;
     }
 

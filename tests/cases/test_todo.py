@@ -178,6 +178,26 @@ def test_two_items_in_progress_are_refused(ctx):
     ], ctx.mock.tool_results()
 
 
+def test_a_refused_list_shows_its_error_once(ctx):
+    """The result row carries the error, so the call does not repeat it."""
+    ctx.scenario(
+        todo(
+            ("wire the parser", "in_progress"),
+            ("add a regression case", "in_progress"),
+            final="understood",
+        )
+    )
+    s = ctx.spawn()
+    s.submit("do the long thing")
+    s.wait_text("understood")
+    s.wait_turn_done()
+
+    text = s.text()
+    assert text.count("2 items are in_progress") == 1, text
+    assert "error: 2 items are in_progress" in text, text
+    assert "\u25c6  todo" in text, text
+
+
 def test_a_waiting_step_lets_the_next_one_start(ctx):
     """A step held up by a background job is not the step being worked on."""
     ctx.scenario(
