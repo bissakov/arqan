@@ -535,7 +535,8 @@ def wait_for_file(path: Path, timeout: float = 10.0) -> bool:
 
 def test_a_queued_message_ends_a_job_wait_and_not_the_job(ctx):
     """A message the user queued is not held back by a long wait: the wait
-    ends, the turn hands over to the message, and the job runs on."""
+    ends, the turn hands over to the message, and the job runs on. The
+    result and the note ahead of the message both say nothing was stopped."""
     ctx.scenario(
         "tool=" + bash("sleep 3; touch finished.txt") + ",tool="
         + job(id=1, timeout_ms=60000) + ",final_text=never"
@@ -550,11 +551,15 @@ def test_a_queued_message_ends_a_job_wait_and_not_the_job(ctx):
 
     waited = results(ctx)[1]
     assert "[job 1 still running after" in waited, waited
-    assert "stopped waiting for a user message" in waited, waited
+    assert waited.endswith(
+        "; the wait ended early to deliver a user message]"), waited
     assert "never" not in s.text(), s.text()
-    messages = ctx.mock.requests[-1]["messages"]
+    # The answer has no tool call and the job still runs, so one more
+    # request follows the one the message entered in.
+    messages = ctx.mock.requests[-2]["messages"]
     assert messages[-1]["role"] == "user", messages
     assert messages[-1]["content"] == "something else", messages
+    assert messages[-2]["content"] == mid_work_note("job 1 is"), messages
     assert wait_for_file(ctx.work / "finished.txt"), "the job was killed"
 
 
@@ -574,8 +579,171 @@ def test_a_queued_message_detaches_a_running_command(ctx):
 
     detached = results(ctx)[0]
     assert "still running as job 1" in detached, detached
-    assert "detached for a user message" in detached, detached
+    assert detached.endswith(
+        "; moved to the background to deliver a user message]"), detached
     assert wait_for_file(ctx.work / "finished.txt"), "the command was killed"
+
+
+def test_a_wait_for_any_job_that_ends_for_a_message_says_so(ctx):
+    """The wait with no id words an early end the way the wait on one job
+    does, so neither reads as the job being stopped."""
+    ctx.scenario(
+        "tool=" + bash_bg("sleep 3; touch finished.txt") + ",tool="
+        + job(action="wait", timeout_ms=60000) + ",final_text=never"
+    )
+    s = ctx.spawn(TMPDIR=str(ctx.work))
+    s.submit("run something slow and wait for it")
+    s.wait_activity("running job")
+    ctx.scenario("text=heard+you,final_text=heard+you")
+    s.submit("something else")
+    s.wait_text("heard you")
+    s.wait_turn_done()
+
+    waited = results(ctx)[1]
+    assert waited.startswith("[no job ended in"), waited
+    assert waited.endswith(
+        "; still running: job 1; the wait ended early to deliver a user "
+        "message]"), waited
+    assert wait_for_file(ctx.work / "finished.txt"), "the job was killed"
+
+
+def mid_work_note(running: str) -> str:
+    """The note ahead of a message sent mid-work, with jobs or tasks named."""
+    return ("The user sent the next message while you were working. Your "
+            "task is still open and nothing that was running was stopped: "
+            f"{running} still running. Reply to the message in text before "
+            "you go back to the task. Change or stop the task only if the "
+            "message asks for it.")
+
+
+def continue_note(open_work: str) -> str:
+    """The note that keeps a turn going after a text-only answer."""
+    return ("The user has your reply. Work from before their message is "
+            f"still open: {open_work}. Continue it now. If their message "
+            "asked you to stop, or you need their answer first, say so in "
+            "one line instead.")
+
+
+def queue_behind_a_background_job(ctx, command: str, reply: str, also=()):
+    """A message queued while the round that starts a background job is
+    held, so it is delivered right after the job starts. `also` names more
+    tool calls for that round."""
+    calls = [bash_bg(command), *also]
+    ctx.scenario("hold," + ",".join("tool=" + c for c in calls)
+                 + ",final_text=never")
+    s = ctx.spawn(TMPDIR=str(ctx.work))
+    s.submit("start the build")
+    s.wait_for(lambda _: len(ctx.mock.requests) >= 1, "the first request")
+    s.submit("something else")
+    s.wait_text("message queued")
+    ctx.scenario(reply)
+    ctx.mock.release()
+    return s
+
+
+def test_a_text_only_answer_continues_the_turn_while_a_job_runs(ctx):
+    """An answer with no tool call ends a turn, which would leave the job
+    with nobody waiting for it. The turn goes on once instead, with the
+    running job named, and the next text-only reply ends it."""
+    s = queue_behind_a_background_job(
+        ctx, "sleep 3; touch finished.txt",
+        "text=heard+you,final_text=heard+you")
+    s.wait_text("heard you")
+    s.wait_turn_done()
+
+    assert len(ctx.mock.requests) == 3, ctx.mock.requests
+    answered = ctx.mock.requests[1]["messages"]
+    assert answered[-2]["content"] == mid_work_note("job 1 is"), answered
+    assert answered[-1]["content"] == "something else", answered
+    continued = ctx.mock.requests[2]["messages"]
+    assert [m["role"] for m in continued[-2:]] == [
+        "assistant", "user"
+    ], continued
+    assert continued[-1]["content"] == continue_note(
+        "job 1 is running"), continued
+    assert wait_for_file(ctx.work / "finished.txt"), "the job was killed"
+
+
+def test_every_running_job_is_named(ctx):
+    """Two jobs are named together, ahead of the message and again when the
+    answer has no tool call."""
+    s = queue_behind_a_background_job(
+        ctx, "sleep 3", "text=heard+you,final_text=heard+you",
+        also=[bash_bg("sleep 3; touch finished.txt")])
+    s.wait_text("heard you")
+    s.wait_turn_done()
+
+    assert len(ctx.mock.requests) == 3, ctx.mock.requests
+    answered = ctx.mock.requests[1]["messages"]
+    assert answered[-2]["content"] == mid_work_note(
+        "job 1 and job 2 are"), answered
+    continued = ctx.mock.requests[2]["messages"]
+    assert continued[-1]["content"] == continue_note(
+        "job 1 and job 2 are running"), continued
+    assert wait_for_file(ctx.work / "finished.txt"), "a job was killed"
+
+
+def test_a_running_job_and_an_open_step_are_named_together(ctx):
+    """Each kind of open work is one part of the same sentence."""
+    steps = json.dumps({"items": [
+        {"text": "build it", "status": "in_progress"},
+        {"text": "read it", "status": "done"},
+    ]})
+    s = queue_behind_a_background_job(
+        ctx, "sleep 3; touch finished.txt",
+        "text=heard+you,final_text=heard+you", also=["todo:" + steps])
+    s.wait_text("heard you")
+    s.wait_turn_done()
+
+    assert len(ctx.mock.requests) == 3, ctx.mock.requests
+    continued = ctx.mock.requests[2]["messages"]
+    assert continued[-1]["content"] == continue_note(
+        "job 1 is running; 1 step is not done"), continued
+    assert wait_for_file(ctx.work / "finished.txt"), "the job was killed"
+
+
+def process_ended(pid: int, timeout: float = 10.0) -> bool:
+    """Whether the process is gone or a zombie its parent has yet to reap."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            return True
+        if stat.rsplit(")", 1)[-1].split()[0] == "Z":
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_a_job_that_ended_unseen_continues_the_turn(ctx):
+    """A job that ends while the answer is written is named in no tool
+    result, because a text-only answer has none. The turn goes on so the
+    model learns of it, and the next tool result does not name it again."""
+    if not Path("/proc/self/stat").exists():
+        return
+    s = queue_behind_a_background_job(
+        ctx, "echo $$ > pid.txt; sleep 1",
+        "hold,text=heard+you,final_text=heard+you")
+    # The gate is open for the first round. Close it again before the answer
+    # is asked for, so the job ends while that request waits.
+    ctx.mock.hold()
+    s.wait_for(lambda _: len(ctx.mock.requests) >= 2, "the answer request")
+    assert wait_for_file(ctx.work / "pid.txt"), "the job never started"
+    pid = int((ctx.work / "pid.txt").read_text())
+    assert process_ended(pid), "the job never ended"
+    ctx.scenario("tool=" + bash("echo after") + ",final_text=heard+you")
+    ctx.mock.release()
+    s.wait_text("heard you")
+    s.wait_turn_done()
+
+    continued = [m["content"] for r in ctx.mock.requests
+                 for m in r["messages"]
+                 if m["role"] == "user"
+                 and m["content"].startswith("The user has your reply.")]
+    assert continued and set(continued) == {continue_note(
+        "job 1 ended (exit 0) and its output is unread")}, continued
+    assert "jobs ended" not in results(ctx)[-1], results(ctx)[-1]
 
 
 def test_a_queued_message_leaves_a_quick_command_whole(ctx):

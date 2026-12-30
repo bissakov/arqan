@@ -602,6 +602,7 @@ typedef struct {
     b8 (*detach)(void *ud, pid_t pid, i32 fd, f64 started, b8 for_user);
     void *ud;
     i32 detach_ms;
+    b8 yields;
 } ShellSink;
 
 typedef enum {
@@ -1018,7 +1019,8 @@ static ShellEnd shell_run(const char *command, const char *const *argv,
         if (!interrupted && !undetachable && !exit->reaped && sink->detach
             && sink->detach_ms > 0) {
             f64 ran_ms = (agent_now_seconds() - started) * 1000.0;
-            b8 for_user = ran_ms >= (f64)SHELL_YIELD_AFTER_MS && shell_yield();
+            b8 for_user = sink->yields && ran_ms >= (f64)SHELL_YIELD_AFTER_MS
+                          && shell_yield();
             if (for_user || ran_ms >= (f64)sink->detach_ms) {
                 if (sink->detach(sink->ud, pid, fds[0], started, for_user))
                     return SHELL_DETACHED;
@@ -1431,7 +1433,8 @@ static b8 shell_page_detach(void *ud, pid_t pid, i32 fd, f64 started,
                  pg->total);
     char spent[96];
     job_note(pg->out, job, started,
-             for_user        ? "; detached for a user message"
+             for_user        ? "; moved to the background to deliver a user "
+                               "message"
              : pg->round_cut ? round_cut_suffix(spent, sizeof spent)
                              : "");
     return true;
@@ -1447,7 +1450,6 @@ typedef struct {
     void (*put)(void *ud, const char *p, size_t n);
     void *ud;
     b8 stopped;
-    b8 for_user;
 } ProgramSink;
 
 static b8 tools_path_inside(Str path);
@@ -1460,9 +1462,9 @@ static void program_put(void *ud, const char *p, size_t n) {
 static b8 program_stop(void *ud, pid_t pid, i32 fd, f64 started, b8 for_user) {
     (void)fd;
     (void)started;
+    (void)for_user;
     ProgramSink *s = ud;
     s->stopped = true;
-    s->for_user = for_user;
     shell_kill(pid, false, SIGKILL);
     return false;
 }
@@ -1486,8 +1488,7 @@ ProgramEnd shell_run_program(const char *const *argv,
     ShellEnd end = shell_run(NULL, argv, &sink, cls, &exit, err, err_cap);
     if (end == SHELL_FAILED) return PROGRAM_FAILED;
     if (end == SHELL_INTERRUPTED) return PROGRAM_INTERRUPTED;
-    if (program.stopped)
-        return program.for_user ? PROGRAM_YIELDED : PROGRAM_STOPPED;
+    if (program.stopped) return PROGRAM_STOPPED;
     *exit_code = exit.reaped ? shell_exit_code(exit.status) : -1;
     return PROGRAM_DONE;
 }
@@ -1522,7 +1523,8 @@ static b8 shell_capture_page(Str cmd, size_t offset, size_t limit,
     ShellSink sink = {.put = shell_page_put,
                       .detach = shell_page_detach,
                       .ud = &pg,
-                      .detach_ms = timeout_ms};
+                      .detach_ms = timeout_ms,
+                      .yields = true};
     ShellExit exit;
     ShellEnd end =
         shell_run(g_shell_io.command, NULL, &sink, cls, &exit, err, err_cap);
@@ -1711,6 +1713,8 @@ static Job *job_await_any(size_t wait_ms, b8 *interrupted, b8 *yielded) {
     }
 }
 
+#define JOB_WAIT_YIELDED "; the wait ended early to deliver a user message"
+
 static void job_put_none_ended(Buf *out, f64 started, b8 yielded,
                                b8 round_cut) {
     char age[16];
@@ -1724,7 +1728,7 @@ static void job_put_none_ended(Buf *out, f64 started, b8 yielded,
         named++;
     }
     char spent[96];
-    buf_puts(out, yielded     ? STR("; stopped waiting for a user message")
+    buf_puts(out, yielded     ? STR(JOB_WAIT_YIELDED)
                   : round_cut ? str_c(round_cut_suffix(spent, sizeof spent))
                               : STR(""));
     buf_putc(out, ']');
@@ -1830,7 +1834,7 @@ static b8 tool_job(Str args, Arena *scratch, Buf *out, char *err,
         g_tools.execution = (ToolExecution){.pending = true, .job_id = job->id};
         char spent[96];
         buf_putf(out, "[job %u still running after %s%s]", job->id, age,
-                 yielded     ? "; stopped waiting for a user message"
+                 yielded     ? JOB_WAIT_YIELDED
                  : round_cut ? round_cut_suffix(spent, sizeof spent)
                              : "");
     } else {
@@ -1883,6 +1887,31 @@ Str jobs_note_strip(Str result) {
             return (Str){result.p, at - 1};
     }
     return result;
+}
+
+size_t jobs_running(u32 *ids, size_t cap) {
+    size_t n = 0;
+    for (size_t i = 0; i < AGENT_MAX_JOBS && n < cap; i++) {
+        Job *job = &g_tools.job.jobs[i];
+        if (!job->id) continue;
+        job_refresh(job);
+        if (job->running) ids[n++] = job->id;
+    }
+    return n;
+}
+
+b8 jobs_take_ended(u32 *id, char *state, size_t cap) {
+    for (size_t i = 0; i < AGENT_MAX_JOBS; i++) {
+        Job *job = &g_tools.job.jobs[i];
+        if (!job->id || job->announced) continue;
+        job_refresh(job);
+        if (job->running) continue;
+        job->announced = true;
+        *id = job->id;
+        job_status_text(job, state, cap);
+        return true;
+    }
+    return false;
 }
 
 f64 jobs_wait_started(Str args, Arena *scratch, u32 *id) {

@@ -11,6 +11,19 @@ import time
 
 PLAN = "## Steps\n\n1. Read the file\n2. Change the line"
 
+MID_WORK_NOTE = (
+    "The user sent the next message while you were working. Your task is "
+    "still open and nothing that was running was stopped. Reply to the "
+    "message in text before you go back to the task. Change or stop the "
+    "task only if the message asks for it.")
+
+REMINDER_NOTE = (
+    "The message the user sent while you were working has no reply yet. "
+    "Write the reply in your next response.")
+
+ECHO_AGAIN = "bash:" + json.dumps({"command": "echo again",
+                                   "description": "print a line"})
+
 
 def running_turn(ctx, spec="hold,text=done"):
     """A session with a turn held open to type a command into.
@@ -22,6 +35,27 @@ def running_turn(ctx, spec="hold,text=done"):
     s = ctx.spawn()
     s.submit("go on")
     s.wait_activity("thinking")
+    return s
+
+
+def steered_after_a_tool(ctx, reply, first=None, **env):
+    """A message queued while the first round is held, so it is delivered
+    after that round's tool result. `reply` is the scenario that answers
+    it and `first` the tool call of the held round.
+
+    The message is waiting before the tool call arrives, so nothing here
+    races the tool: a quick command ends whole and the turn is cut after it.
+    """
+    first = first or "bash:" + json.dumps({"command": "echo finished",
+                                           "description": "print a line"})
+    ctx.scenario("hold,tool=" + first + ",final_text=never")
+    s = ctx.spawn(**env)
+    s.submit("start the work")
+    s.wait_for(lambda _: len(ctx.mock.requests) >= 1, "the first request")
+    s.submit("take a different direction")
+    s.wait_text("message queued")
+    ctx.scenario(reply)
+    ctx.mock.release()
     return s
 
 
@@ -183,26 +217,169 @@ def test_an_escaped_message_queued_mid_turn_loses_its_escape(ctx):
 
 def test_a_queued_message_joins_the_turn_after_its_tool(ctx):
     """Tool calls receive their results before queued steering reaches the
-    provider, preserving the tool-call sequence on the wire."""
-    # TODO: placeholder description; write a real one
-    ctx.scenario('tool=bash:{"command":"sleep 1; echo finished","description":"qzx"},'
-                 'final_text=steered')
-    s = ctx.spawn()
-    s.submit("start the work")
-    s.wait_activity("running bash")
-    s.submit("take a different direction")
-    s.wait_text("message queued")
+    provider, preserving the tool-call sequence on the wire. A note ahead of
+    the message says it did not stop the work."""
+    s = steered_after_a_tool(ctx, "final_text=steered")
     s.wait_text("steered")
     s.wait_turn_done()
 
-    # The fixed scenario asks for the same tool once in each user turn. The
-    # request immediately after the first result is where the steering enters.
-    messages = ctx.mock.requests[-2]["messages"]
+    assert len(ctx.mock.requests) == 2, ctx.mock.requests
+    messages = ctx.mock.requests[-1]["messages"]
     roles = [m["role"] for m in messages]
     assert roles == [
-        "system", "user", "assistant", "tool", "user"
+        "system", "user", "assistant", "tool", "user", "user"
     ], roles
+    assert messages[-2]["content"] == MID_WORK_NOTE, messages[-2]
     assert messages[-1]["content"] == "take a different direction"
+    assert "[note to the model: The user sent the next message" in s.text()
+
+
+def test_a_reply_with_no_text_is_reminded_of_the_message_once(ctx):
+    """A reply to a message sent mid-work that only calls tools leaves the
+    user unanswered, so the next request says so. It says so once, however
+    many rounds stay silent after it."""
+    s = steered_after_a_tool(
+        ctx, "tool=" + ECHO_AGAIN + ",final_text=answered")
+    s.wait_text("answered")
+    s.wait_turn_done()
+
+    messages = ctx.mock.requests[-1]["messages"]
+    at = [i for i, m in enumerate(messages)
+          if m["role"] == "user" and m["content"] == REMINDER_NOTE]
+    assert len(at) == 1, messages
+    assert messages[at[0] - 1]["role"] == "tool", messages
+    # The mock starts its rounds over at each user-role message, so the
+    # reminder was followed by one more silent round and no second reminder.
+    assert [m["role"] for m in messages[at[0] + 1:]] == [
+        "assistant", "tool"
+    ], messages
+
+
+def test_a_reply_with_text_and_a_tool_call_needs_no_reminder(ctx):
+    """Text ahead of the tool calls is the reply, so nothing is added."""
+    s = steered_after_a_tool(
+        ctx, "call_text=on+it,tool=" + ECHO_AGAIN + ",final_text=answered")
+    s.wait_text("answered")
+    s.wait_turn_done()
+
+    assert len(ctx.mock.requests) == 3, ctx.mock.requests
+    said = [m["content"] for m in ctx.mock.requests[-1]["messages"]
+            if m["role"] == "user"]
+    assert said == [
+        "start the work", MID_WORK_NOTE, "take a different direction"
+    ], said
+
+
+def test_a_text_only_answer_continues_while_steps_are_open(ctx):
+    """An answer with no tool call would end the turn and strand the work
+    the message arrived in the middle of. With steps still open the turn
+    goes on once, and a second text-only reply ends it."""
+    steps = json.dumps({"items": [
+        {"text": "build it", "status": "in_progress"},
+        {"text": "test it", "status": "pending"},
+        {"text": "read it", "status": "done"},
+    ]})
+    s = steered_after_a_tool(ctx, "final_text=heard+you",
+                             first="todo:" + steps)
+    s.wait_text("heard you")
+    s.wait_turn_done()
+
+    assert len(ctx.mock.requests) == 3, ctx.mock.requests
+    messages = ctx.mock.requests[-1]["messages"]
+    assert [m["role"] for m in messages[-3:]] == [
+        "user", "assistant", "user"
+    ], messages
+    assert messages[-1]["content"] == (
+        "The user has your reply. Work from before their message is still "
+        "open: 2 steps are not done. Continue it now. If their message asked "
+        "you to stop, or you need their answer first, say so in one line "
+        "instead."), messages[-1]
+
+
+def test_a_message_after_the_turn_ended_gets_no_note(ctx):
+    """The note is for a message that arrived mid-work. One sent at the
+    prompt after a mid-work message was answered is an ordinary message."""
+    s = steered_after_a_tool(ctx, "final_text=steered")
+    s.wait_text("steered")
+    s.wait_turn_done()
+    ctx.scenario("final_text=third+answer")
+    s.submit("and one more thing")
+    s.wait_text("third answer")
+    s.wait_turn_done()
+
+    said = [m["content"] for m in ctx.mock.requests[-1]["messages"]
+            if m["role"] == "user"]
+    assert said == [
+        "start the work", MID_WORK_NOTE, "take a different direction",
+        "and one more thing",
+    ], said
+
+
+def test_a_question_to_the_user_counts_as_the_reply(ctx):
+    """A reply that asks through ask_user has no text of its own, but the
+    user was answered, so no reminder follows the answer they pick."""
+    question = json.dumps({
+        "question": "Which direction should the agent take?",
+        "options": [{"label": "the first"}, {"label": "the second"}],
+    })
+    s = steered_after_a_tool(
+        ctx, "tool=ask_user:" + question + ",final_text=answered")
+    s.wait_status("pick an answer")
+    s.key("enter")
+    s.wait_text("answered")
+    s.wait_turn_done()
+
+    assert len(ctx.mock.requests) == 3, ctx.mock.requests
+    said = [m["content"] for m in ctx.mock.requests[-1]["messages"]
+            if m["role"] == "user"]
+    assert REMINDER_NOTE not in said, said
+
+
+def test_the_note_ahead_of_a_message_survives_a_session_resume(ctx):
+    """A resumed session shows the note where it was and sends it again."""
+    first = steered_after_a_tool(ctx, "final_text=steered")
+    first.wait_text("steered")
+    first.wait_turn_done()
+    first.submit("/exit")
+    first.wait_exit()
+
+    again = ctx.spawn()
+    again.submit("/resume")
+    again.wait_status("pick a session")
+    again.key("enter")
+    again.wait_text("steered")
+    assert ("[note to the model: The user sent the next message"
+            in again.text()), again.text()
+
+    ctx.scenario("final_text=second+answer")
+    again.submit("and now?")
+    again.wait_text("second answer")
+    again.wait_turn_done()
+    said = [m["content"] for m in ctx.mock.requests[-1]["messages"]
+            if m["role"] == "user"]
+    assert said == [
+        "start the work", MID_WORK_NOTE, "take a different direction",
+        "and now?",
+    ], said
+
+
+def test_the_note_and_the_message_follow_the_result_to_anthropic(ctx):
+    """The messages API takes one user turn after the tool call: the result,
+    then the note, then the message."""
+    s = steered_after_a_tool(ctx, "final_text=steered", ARQAN_API="anthropic")
+    s.wait_text("steered")
+    s.wait_turn_done()
+
+    messages = ctx.mock.requests[-1]["messages"]
+    assert [m["role"] for m in messages] == [
+        "user", "assistant", "user"
+    ], messages
+    blocks = messages[-1]["content"]
+    assert [b["type"] for b in blocks] == [
+        "tool_result", "text", "text"
+    ], blocks
+    assert blocks[1]["text"] == MID_WORK_NOTE, blocks[1]
+    assert blocks[2]["text"] == "take a different direction", blocks[2]
 
 
 def test_escape_cancels_a_queued_message_without_interrupting(ctx):

@@ -1521,6 +1521,39 @@ static void cache_points_follow_both_boundaries(void) {
     check_cache_points(&c, 2);
 }
 
+static void a_note_is_not_a_turn_for_the_elision_boundary(void) {
+    WITH_ARENA(a, 1 << 20);
+    Conv c;
+    CtxGauge g;
+    elide_begin(&c, &g, &a, 100000);
+    elide_add_rounds(&c, &a, 1);
+    CHECK(conv_add_note(&c, STR("the next message came mid-work")) == 5);
+    CHECK(conv_add(&c, M_USER, STR("next")) == 6);
+    CHECK(conv_elide_next(&c) == 1);
+}
+
+static void a_note_does_not_hide_a_replaced_step_list(void) {
+    WITH_ARENA(a, 1 << 20);
+    char *steps = arena_new(&a, char, 2 * AGENT_ELIDE_BYTES);
+    CHECK(steps != NULL);
+    if (!steps) return;
+    memset(steps, 'x', 2 * AGENT_ELIDE_BYTES);
+    Conv c;
+    CtxGauge g;
+    elide_begin(&c, &g, &a, 100000);
+    conv_add_assistant_calls(&c, (Str){0});
+    CHECK(conv_add_call(&c, &a, STR("old"), STR("todo"),
+                        (Str){steps, 2 * AGENT_ELIDE_BYTES})
+          == 3);
+    conv_add_tool(&c, STR("old"), STR("ok"));
+    conv_add_note(&c, STR("the next message came mid-work"));
+    conv_add(&c, M_USER, STR("next"));
+    conv_add_assistant_calls(&c, (Str){0});
+    conv_add_call(&c, &a, STR("new"), STR("todo"), STR("{}"));
+    CHECK(conv_add_tool(&c, STR("new"), STR("ok")) == 9);
+    CHECK(conv_args_elided(&c, 3, 7));
+}
+
 static u8 wire_form(const Conv *c, size_t i) {
     size_t at = c->elide_start;
     return (u8)((conv_slot_dropped(c, i, at) ? 1 : 0)
@@ -1550,6 +1583,8 @@ static void elided_slots_never_change_form(void) {
             Str args = {text, roll & 1 ? 2 * AGENT_ELIDE_BYTES : 8};
             if (roll % 7 == 0) {
                 conv_add(&c, M_USER, STR("next"));
+            } else if (roll % 7 == 1) {
+                conv_add_note(&c, STR("note"));
             } else {
                 conv_add_assistant_calls(&c, (Str){0});
                 conv_add_call(&c, &a, STR("id"), str_c(tools[(roll >> 4) % 4]),
@@ -2833,6 +2868,8 @@ int main(void) {
     RUN(elide_due_scales_its_floor_with_the_point);
     RUN(elide_due_leaves_the_reserve_in_a_small_window);
     RUN(cache_points_follow_both_boundaries);
+    RUN(a_note_is_not_a_turn_for_the_elision_boundary);
+    RUN(a_note_does_not_hide_a_replaced_step_list);
     RUN(elided_slots_never_change_form);
 
     RUN(config_files_keep_the_user_file_past_many_system_dirs);

@@ -300,6 +300,73 @@ def test_escape_stops_the_turn(ctx):
     assert s.composer_text() == "draft kept", s.composer_lines()
 
 
+STOPPED_NOTE = (
+    "The user stopped your last turn with Esc or Ctrl-C before it finished. "
+    "Do not resume that work unless the user's next message asks for it.")
+
+
+def stopped_turn(ctx, key):
+    """A session whose first turn was stopped before any reply arrived."""
+    ctx.scenario("hold,text=never")
+    s = ctx.spawn()
+    s.submit("go on forever")
+    s.wait_activity("thinking")
+    s.key(key)
+    s.wait_text("[interrupted]")
+    s.wait_turn_done()
+    ctx.mock.release()
+    return s
+
+
+def the_next_message_says_the_turn_was_stopped(ctx, key):
+    s = stopped_turn(ctx, key)
+    ctx.scenario("text=second+answer")
+    s.submit("try another way")
+    s.wait_text("second answer")
+    s.wait_turn_done()
+    said = [(m["role"], m["content"])
+            for m in ctx.mock.requests[-1]["messages"][1:]]
+    assert said == [
+        ("user", "go on forever"), ("user", STOPPED_NOTE),
+        ("user", "try another way"),
+    ], said
+    assert "[note to the model: The user stopped your last turn" in s.text()
+
+    ctx.scenario("text=third+answer")
+    s.submit("and again")
+    s.wait_text("third answer")
+    s.wait_turn_done()
+    last = ctx.mock.requests[-1]["messages"]
+    assert [m["content"] for m in last].count(STOPPED_NOTE) == 1, last
+    assert [m["role"] for m in last[-2:]] == ["assistant", "user"], last
+
+
+def test_the_message_after_escape_says_the_turn_was_stopped(ctx):
+    """A stopped turn leaves nothing in the conversation that says so, so
+    the next message carries a note, once. A message sent mid-work has a
+    note of its own, and the two let the model tell a stop from a message."""
+    the_next_message_says_the_turn_was_stopped(ctx, "esc")
+
+
+def test_the_message_after_ctrl_c_says_the_turn_was_stopped(ctx):
+    """Ctrl-C stops a turn the way Esc does, and is noted the same way."""
+    the_next_message_says_the_turn_was_stopped(ctx, "ctrl-c")
+
+
+def test_a_stop_is_not_carried_into_a_new_conversation(ctx):
+    """The note describes the turn before the message. After /clear there
+    is no such turn."""
+    s = stopped_turn(ctx, "esc")
+    s.submit("/clear")
+    s.wait_gone("[interrupted]")
+    ctx.scenario("text=fresh+answer")
+    s.submit("start over")
+    s.wait_text("fresh answer")
+    s.wait_turn_done()
+    messages = ctx.mock.requests[-1]["messages"]
+    assert [m["role"] for m in messages] == ["system", "user"], messages
+
+
 def test_escape_when_idle_does_not_disturb_the_composer(ctx):
     """With no turn running, Esc is inert rather than an interrupt."""
     s = ctx.spawn()

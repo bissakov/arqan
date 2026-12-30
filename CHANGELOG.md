@@ -77,6 +77,21 @@
   and a circle `○` for Chat, each in its own colour. The status line no
   longer has a mode field, `/statusline` no longer lists it, and a saved
   `status_fields` still shows the same fields.
+- A message sent while the model is working arrives with a note to the
+  model. The note says that the task is still open and that nothing running
+  was stopped, names the jobs and tasks still running, and asks for a reply
+  before the model goes back to its task. If the next reply only calls
+  tools, the model is reminded once.
+- An answer to such a message that calls no tool no longer ends the turn
+  while work is open: a job or task still running, a job that ended without
+  the model being told, a task report not collected, or steps not done in
+  the step list. The turn continues once.
+- A `job` wait that a message ends early, and a command that a message
+  turns into a job, say it was to deliver the message.
+- After Esc or Ctrl-C stops a turn, your next message arrives with a note
+  that tells the model the turn was stopped.
+- A message sent while `code_search` runs waits for the search. Before, the
+  search was killed after one second and returned an error.
 
 ### Removed
 
@@ -110,6 +125,8 @@
   as a command when it started with `/` or `!`. It is now escaped, as a
   paste at the start of the composer is. A `\` typed after the marker now
   escapes the line instead of reaching the model.
+- A note to the model counted as one of your messages when old tool output
+  was replaced, so the output of one more turn was replaced.
 
 ## [0.13.0] - 2026-12-04
 

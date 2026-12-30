@@ -496,6 +496,25 @@ def test_the_cut_mark_belongs_to_its_reply(ctx):
     assert "interrupted >" not in s.text(), s.text()
 
 
+def test_the_message_after_a_cut_reply_says_the_turn_was_stopped(ctx):
+    """Chat mode keeps the part of a reply that arrived. The note comes
+    after that part and ahead of the next message."""
+    s = ctx.spawn()
+    to_chat(s)
+    cut_first_reply(ctx, s)
+    turn(ctx, s, "try again", "whole story")
+    messages = ctx.mock.requests[-1]["messages"]
+    assert [m["role"] for m in messages] == [
+        "system", "user", "assistant", "user", "user"
+    ], messages
+    assert messages[2]["content"].startswith("partial answer"), messages[2]
+    assert messages[3]["content"] == (
+        "The user stopped your last turn with Esc or Ctrl-C before it "
+        "finished. Do not resume that work unless the user's next message "
+        "asks for it."), messages[3]
+    assert messages[4]["content"] == "try again", messages[4]
+
+
 def test_a_message_queued_during_a_new_version_follows_it(ctx):
     """The queued message waits for the version, then drops the others."""
     s = ctx.spawn()
