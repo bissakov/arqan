@@ -967,9 +967,6 @@ static b8 cs_exec(const char *const *argv, Str reads, CsRun *r, Arena *scratch,
                      "ast-grep did not finish in %ds; search a smaller path",
                      CS_TIMEOUT_MS / 1000);
             return false;
-        case PROGRAM_YIELDED:
-            snprintf(err, err_cap, "code_search stopped for a user message");
-            return false;
     }
     if (code == 127) {
         snprintf(err, err_cap, "could not run %s", argv[0]);

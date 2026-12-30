@@ -230,10 +230,14 @@ b8 conv_is_call(const Conv *c, size_t i) {
            && c->tool_name[i].p != NULL;
 }
 
+static b8 conv_is_turn(const Conv *c, size_t i) {
+    return c->role[i] == M_USER && !conv_is_note(c, i);
+}
+
 static size_t conv_turns_back(const Conv *c, size_t turns) {
     size_t seen = 0;
     for (size_t i = c->n; i-- > 0;)
-        if (c->role[i] == M_USER && ++seen == turns) return i;
+        if (conv_is_turn(c, i) && ++seen == turns) return i;
     return 0;
 }
 
@@ -302,7 +306,7 @@ static b8 tool_args_are_work(Str name) {
 static b8 conv_todo_replaced(const Conv *c, size_t i) {
     size_t turns = 0, rounds = 0;
     for (size_t j = i + 1; j < c->n; j++) {
-        if (c->role[j] == M_USER && ++turns == AGENT_ELIDE_TURNS) return false;
+        if (conv_is_turn(c, j) && ++turns == AGENT_ELIDE_TURNS) return false;
         if (conv_round_head(c, j) && ++rounds > AGENT_ELIDE_ROUNDS)
             return false;
         if (conv_is_call(c, j) && str_eq(c->tool_name[j], STR("todo")))

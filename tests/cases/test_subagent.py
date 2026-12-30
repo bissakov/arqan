@@ -842,6 +842,17 @@ def test_a_queued_message_ends_the_wait_not_the_task(ctx):
     s.wait_text("heard you")
     s.wait_turn_done()
     assert "is still running" in parent_results(ctx)[-1], parent_results(ctx)
+    said = [m["content"] for m in parent_requests(ctx)[-1]["messages"]
+            if m["role"] == "user"]
+    assert said[-3].startswith(
+        "The user sent the next message while you were working. Your task "
+        "is still open and nothing that was running was stopped: task 1 is "
+        "still running. "
+    ), said
+    assert said[-2] == "something else", said
+    assert said[-1].startswith(
+        "The user has your reply. Work from before their message is still "
+        "open: task 1 is running. Continue it now."), said
     ctx.mock.release()
 
     ctx.scenario('tool=task:{"id":1,"wait_ms":%d},final_text=done' % WAIT)
@@ -850,6 +861,37 @@ def test_a_queued_message_ends_the_wait_not_the_task(ctx):
     s.wait_turn_done()
 
     assert "the cat is in src/one.c" in last_result(ctx), last_result(ctx)
+
+
+def test_a_task_left_uncollected_continues_a_text_only_answer(ctx):
+    """A task that is not running still holds a report nobody read. An
+    answer with no tool call would leave it there, so the turn goes on once
+    and names it. Without a worker the task parks, which is such a task."""
+    a_small_tree(ctx)
+    ctx.scenario('hold,tool=task:{"prompt":"find the cat","label":"cats"}'
+                 ',final_text=never')
+    s = spawn(ctx, sub='tool=read:{"path":"notes.txt"},tool_rounds=3,'
+                       'final_text=found+it',
+              ARQAN_TEST_NO_TASK_WORKER="1",
+              ARQAN_SUBAGENT_SLICE_MS="1")
+    s.submit("delegate it")
+    s.wait_for(lambda _: bool(parent_requests(ctx)), "the first request")
+    s.submit("something else")
+    s.wait_text("message queued")
+    ctx.scenario("text=heard+you,final_text=heard+you")
+    ctx.mock.release()
+    s.wait_text("heard you")
+    s.wait_turn_done()
+
+    said = [m["content"] for m in parent_requests(ctx)[-1]["messages"]
+            if m["role"] == "user"]
+    assert "still running" not in said[-3], said
+    assert said[-2] == "something else", said
+    assert said[-1] == (
+        "The user has your reply. Work from before their message is still "
+        "open: the report of task 1 is not collected. Continue it now. If "
+        "their message asked you to stop, or you need their answer first, "
+        "say so in one line instead."), said
 
 
 # ---- reads outside the project --------------------------------------------

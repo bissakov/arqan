@@ -140,12 +140,16 @@ def test_ast_grep_help_and_decoration_are_left_out_of_an_error(ctx):
                    "Kind `nope` is invalid."), out
 
 
-def test_a_search_stopped_for_a_user_message_says_so(ctx):
-    path = fake_ast_grep(ctx, "sleep 5\n")
+def test_a_search_finishes_while_a_user_message_waits(ctx):
+    """A search cannot become a job, so a message the user queues waits for
+    it instead of killing it. Landlock is off so the stand-in can leave its
+    mark."""
+    mark = ctx.tmp / "searched.txt"
+    path = fake_ast_grep(ctx, f"sleep 2; touch {mark}\n")
     ctx.write_file("a.c", "int x;\n")
     ctx.scenario('tool=code_search:{"mode":"outline","path":"a.c"},'
                  'final_text=never')
-    s = ctx.spawn(**ON, PATH=path)
+    s = ctx.spawn(**ON, PATH=path, ARQAN_TEST_NO_LANDLOCK="1")
     s.submit("search")
     s.wait_activity("running code_search")
     ctx.scenario("text=heard+you,final_text=heard+you")
@@ -153,7 +157,9 @@ def test_a_search_stopped_for_a_user_message_says_so(ctx):
     s.wait_text("heard you")
     s.wait_turn_done()
     out = ctx.mock.tool_results()[0]
-    assert out == "ERROR: code_search stopped for a user message", out
+    assert mark.exists(), out
+    assert "user message" not in out, out
+    assert "interrupted" not in out, out
 
 
 def test_a_json_line_too_long_to_hold_is_counted_not_parsed(ctx):

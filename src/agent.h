@@ -1432,14 +1432,14 @@ typedef enum {
     PROGRAM_DONE,
     PROGRAM_FAILED,
     PROGRAM_INTERRUPTED,
-    PROGRAM_STOPPED,
-    PROGRAM_YIELDED
+    PROGRAM_STOPPED
 } ProgramEnd;
 /* Runs argv[0], an absolute path, with no shell, under the sandbox and the
  * environment of a read-only command; the sandbox lets it read outside the
  * project only when `reads` is outside it. Its stdout and stderr together go
  * to `put` as they arrive. PROGRAM_STOPPED: killed at timeout_ms.
- * PROGRAM_YIELDED: killed because the user sent a message. */
+ * NOTE: a program cannot become a job, so a message the user sends waits for
+ * it instead of ending it. */
 ProgramEnd shell_run_program(const char *const *argv,
                              void (*put)(void *ud, const char *p, size_t n),
                              void *ud, Str reads, i32 timeout_ms,
@@ -1490,6 +1490,10 @@ void jobs_stop(void);
  * reverse of the order the transcript strips them in. */
 void jobs_note(Buf *out);
 Str jobs_note_strip(Str result);
+size_t jobs_running(u32 *ids, size_t cap);
+/* The next job that ended without the model being told.
+ * NOTE: marks the job as told, so jobs_note does not name it again. */
+b8 jobs_take_ended(u32 *id, char *state, size_t cap);
 /* 0 unless the job call in `args` waits on one running job. */
 f64 jobs_wait_started(Str args, Arena *scratch, u32 *id);
 

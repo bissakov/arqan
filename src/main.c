@@ -6348,6 +6348,186 @@ static const char CUT_CALL_NOTE[] =
     "Your last reply hit the max_tokens limit and was cut off, so its last "
     "tool call arrived incomplete. Split the work into smaller tool calls.";
 
+/* ---- messages sent mid-work ----------------------------------------------
+ * A message the user sends while a turn runs is delivered after the tool
+ * round in progress. Notes tell the model what that changed and what it did
+ * not.
+ *
+ * INVARIANT: a note is built once, from the state at that moment, and stored
+ * as built. One rebuilt later would change text the provider has cached.
+ */
+
+typedef struct {
+    b8 active;
+    b8 replied;
+    b8 reminded;
+    b8 continued;
+} SteerTurn;
+
+typedef struct {
+    b8 cut;
+    size_t stopped_n;
+    const char *stopped_tail;
+    SteerTurn turn;
+} Steer;
+
+static Steer g_steer;
+
+static const char STEER_REMIND_NOTE[] =
+    "The message the user sent while you were working has no reply yet. "
+    "Write the reply in your next response.";
+
+static const char STEER_STOPPED_NOTE[] =
+    "The user stopped your last turn with " TUI_KEY_ESC
+    " or Ctrl-C before it finished. Do not resume that work unless the "
+    "user's next message asks for it.";
+
+typedef struct {
+    u32 job[AGENT_MAX_JOBS];
+    u32 task[AGENT_MAX_TASKS];
+    size_t jobs;
+    size_t tasks;
+} WorkRunning;
+
+static b8 task_is_running(const TaskWorker *w) {
+    return w->running && !w->ended;
+}
+
+static WorkRunning work_running(void) {
+    WorkRunning r = {0};
+    r.jobs = jobs_running(r.job, AGENT_MAX_JOBS);
+    for (size_t i = 0; i < AGENT_MAX_TASKS; i++) {
+        const TaskWorker *w = &g_task.w[i];
+        if (task_is_running(w)) r.task[r.tasks++] = w->sub.id;
+    }
+    return r;
+}
+
+static void work_put_running(Buf *b, const WorkRunning *r, const char *one,
+                             const char *many) {
+    size_t total = r->jobs + r->tasks;
+    for (size_t k = 0; k < total; k++) {
+        b8 job = k < r->jobs;
+        buf_puts(b, !k ? STR("") : k + 1 == total ? STR(" and ") : STR(", "));
+        buf_putf(b, "%s %u", job ? "job" : "task",
+                 job ? r->job[k] : r->task[k - r->jobs]);
+    }
+    buf_puts(b, str_c(total == 1 ? one : many));
+}
+
+static Str steer_kept(Agent *ag, Buf *b, size_t mark) {
+    Str kept = buf_ok(b) ? str_dup(ag->persist, buf_finish(b)) : (Str){0};
+    ag->scratch->off = mark;
+    return kept;
+}
+
+static Str steer_mid_work_note(Agent *ag) {
+    size_t mark = ag->scratch->off;
+    Buf b;
+    buf_init(&b, ag->scratch, 512);
+    WorkRunning r = work_running();
+    buf_puts(&b, STR("The user sent the next message while you were "
+                     "working. Your task is still open and nothing that was "
+                     "running was stopped"));
+    if (r.jobs + r.tasks) {
+        buf_puts(&b, STR(": "));
+        work_put_running(&b, &r, " is still running", " are still running");
+    }
+    buf_puts(&b, STR(". Reply to the message in text before you go back to "
+                     "the task. Change or stop the task only if the message "
+                     "asks for it."));
+    return steer_kept(ag, &b, mark);
+}
+
+static Str steer_open_work_note(Agent *ag) {
+    size_t mark = ag->scratch->off;
+    Buf b;
+    buf_init(&b, ag->scratch, 512);
+    size_t parts = 0;
+    buf_puts(&b, STR("The user has your reply. Work from before their "
+                     "message is still open: "));
+    WorkRunning r = work_running();
+    if (r.jobs + r.tasks) {
+        work_put_running(&b, &r, " is running", " are running");
+        parts++;
+    }
+    u32 id = 0;
+    char state[32];
+    while (jobs_take_ended(&id, state, sizeof state))
+        buf_putf(&b, "%sjob %u ended (%s) and its output is unread",
+                 parts++ ? "; " : "", id, state);
+    for (size_t i = 0; i < AGENT_MAX_TASKS; i++) {
+        const TaskWorker *w = &g_task.w[i];
+        if (!w->sub.live || task_is_running(w)) continue;
+        buf_putf(&b, "%sthe report of task %u is not collected",
+                 parts++ ? "; " : "", w->sub.id);
+    }
+    const TodoList *todos = todo_current();
+    size_t open = todos->n - todo_done(todos);
+    if (open)
+        buf_putf(&b, "%s%zu step%s not done", parts++ ? "; " : "", open,
+                 open == 1 ? " is" : "s are");
+    if (!parts) {
+        ag->scratch->off = mark;
+        return (Str){0};
+    }
+    buf_puts(&b, STR(". Continue it now. If their message asked you to stop, "
+                     "or you need their answer first, say so in one line "
+                     "instead."));
+    return steer_kept(ag, &b, mark);
+}
+
+static b8 steer_stopped_before(const Steer *s, const Conv *conv) {
+    return s->stopped_n && s->stopped_n == conv->n
+           && conv->text[conv->n - 1].p == s->stopped_tail;
+}
+
+static void steer_mark_stopped(const Conv *conv) {
+    if (!conv->n) return;
+    g_steer.stopped_n = conv->n;
+    g_steer.stopped_tail = conv->text[conv->n - 1].p;
+}
+
+static Str steer_lead_note(Agent *ag, const Steer *was) {
+    if (was->cut) return steer_mid_work_note(ag);
+    if (steer_stopped_before(was, ag->conv)) return STR(STEER_STOPPED_NOTE);
+    return (Str){0};
+}
+
+static b8 round_asked_the_user(const Conv *c, size_t head) {
+    for (size_t i = head + 1; i < c->n && conv_is_call(c, i); i++)
+        if (str_eq(c->tool_name[i], STR("ask_user"))
+            || str_eq(c->tool_name[i], STR("submit_plan")))
+            return true;
+    return false;
+}
+
+static void steer_remind(Agent *ag, size_t head) {
+    SteerTurn *t = &g_steer.turn;
+    Conv *conv = ag->conv;
+    if (!t->active || t->replied || t->reminded) return;
+    if (head < conv->n
+        && (str_trim(conv->text[head]).n || round_asked_the_user(conv, head))) {
+        t->replied = true;
+        return;
+    }
+    if (conv_add_note(conv, STR(STEER_REMIND_NOTE)) == CONV_NONE) return;
+    t->reminded = true;
+    if (!g_turn.one_shot) render_note(conv->text[conv->n - 1]);
+}
+
+static b8 steer_continue(Agent *ag) {
+    SteerTurn *t = &g_steer.turn;
+    if (!t->active || t->continued) return false;
+    t->replied = true;
+    Str note = steer_open_work_note(ag);
+    if (!note.n || conv_add_note(ag->conv, note) == CONV_NONE) return false;
+    t->continued = true;
+    if (!g_turn.one_shot) render_note(note);
+    save_session(ag);
+    return true;
+}
+
 static void announce_stop(const Config *cfg, ProviderStop stop) {
     char line[192];
     const char *why = provider_stop_text(stop);
@@ -6405,6 +6585,7 @@ static b8 turn_rounds(Agent *ag, Str text, size_t media_n);
 static void turn_begin(Agent *ag, time_t started) {
     ag->compact_seen = false;
     ag->compact_short = false;
+    g_steer = (Steer){0};
     todo_turn_begin();
     progress_run_begin((i64)started);
 }
@@ -6412,6 +6593,8 @@ static void turn_begin(Agent *ag, time_t started) {
 static b8 agent_turn(Agent *ag, Str text) {
     Conv *conv = ag->conv;
     time_t sent_at = time(NULL);
+    Steer was = g_steer;
+    g_steer = (Steer){0};
 
     versions_settle(ag);
     size_t media_off = 0, media_n = 0;
@@ -6426,6 +6609,8 @@ static b8 agent_turn(Agent *ag, Str text) {
         }
         return false;
     }
+    Str lead = steer_lead_note(ag, &was);
+    b8 noted = lead.n && conv_add_note(conv, lead) != CONV_NONE;
     if (conv_add(conv, M_USER, user_text) == CONV_NONE) {
         say_conv_full();
         return false;
@@ -6433,8 +6618,10 @@ static b8 agent_turn(Agent *ag, Str text) {
     if (sent_at > 0) conv->sent_at[conv->n - 1] = (i64)sent_at;
     if (media_n) conv_attach_media(conv, conv->n - 1, media_off, media_n);
     turn_begin(ag, sent_at);
+    g_steer.turn.active = was.cut && noted;
     if (ag->echo) {
         tui_scroll_to_bottom();
+        if (noted) render_note(lead);
         render_user_message(conv, conv->n - 1);
     }
     save_session(ag);
@@ -6464,6 +6651,7 @@ static b8 turn_rounds(Agent *ag, Str text, size_t media_n) {
 
     b8 ok = false;
     b8 asked_for_reply = false;
+    b8 stopped = false;
     NotifyKind ending = NOTIFY_TURN_FAILED;
     Str ending_text = {0};
     char ending_buf[256] = {0};
@@ -6475,12 +6663,14 @@ static b8 turn_rounds(Agent *ag, Str text, size_t media_n) {
         if (g_got_sigint) {
             announce_interrupt();
             ending = NOTIFY_INTERRUPTED;
+            stopped = true;
             break;
         }
         elide_if_needed(ag);
         if (compact_if_needed(ag)) {
             announce_interrupt();
             ending = NOTIFY_INTERRUPTED;
+            stopped = true;
             break;
         }
         tui_set_status("thinking");
@@ -6522,6 +6712,7 @@ static b8 turn_rounds(Agent *ag, Str text, size_t media_n) {
         if (g_got_sigint) {
             announce_interrupt();
             ending = NOTIFY_INTERRUPTED;
+            stopped = true;
             break;
         }
         if (rc < 0) {
@@ -6555,6 +6746,7 @@ static b8 turn_rounds(Agent *ag, Str text, size_t media_n) {
         if (name_session_now(ag)) {
             announce_interrupt();
             ending = NOTIFY_INTERRUPTED;
+            stopped = true;
             break;
         }
         if (rc == 0) {
@@ -6573,6 +6765,7 @@ static b8 turn_rounds(Agent *ag, Str text, size_t media_n) {
                 save_session(ag);
                 continue;
             }
+            if (!reply_is_blank(conv) && steer_continue(ag)) continue;
             tui_set_status("ready");
             ok = true;
             ending = NOTIFY_TURN_DONE;
@@ -6591,6 +6784,9 @@ static b8 turn_rounds(Agent *ag, Str text, size_t media_n) {
         } else if (p.stop != PROVIDER_STOP_END) {
             announce_stop(ag->cfg, p.stop);
         }
+        if (act == TURN_CONTINUE && !cache_bad && !g_got_sigint
+            && !tui_queued_pending())
+            steer_remind(ag, before);
 
         ctx_sync(&g_ctx, conv);
         todo_sync(conv, ag->scratch);
@@ -6622,6 +6818,7 @@ static b8 turn_rounds(Agent *ag, Str text, size_t media_n) {
             break;
         }
         if (tui_queued_pending()) {
+            g_steer.cut = true;
             tui_set_status("ready");
             ok = true;
             ending = NOTIFY_TURN_DONE;
@@ -6635,6 +6832,7 @@ static b8 turn_rounds(Agent *ag, Str text, size_t media_n) {
         save_session_op(ag, VERSION_OP_CUT);
     else
         save_session(ag);
+    if (stopped) steer_mark_stopped(conv);
     tel_open(&te, "turn_end");
     tel_bool(&te, "ok", ok);
     tel_int(&te, "rounds", rounds);
@@ -6665,6 +6863,7 @@ static b8 turns_queued(Agent *ag, b8 ok) {
         if (g_tview.showing != TVIEW_MAIN) tview_show(ag, TVIEW_MAIN);
         ok = agent_turn(ag, next);
     }
+    g_steer.cut = false;
     if (g_tview.showing == TVIEW_TASK)
         tui_notice(STR("the reply is in the conversation; " TUI_KEY_TASK
                        " returns to it"));
